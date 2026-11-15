@@ -25,7 +25,7 @@ import yaml
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.rl import RslRlVecEnvWrapper
-from mjlab.tasks.registry import load_env_cfg
+from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
 from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse
 
 import mjlab_piplus  # noqa: F401  (registers tasks)
@@ -41,6 +41,7 @@ parser.add_argument("--onnx", default="deploy/bitbots/mount_ball.onnx")
 parser.add_argument("--task", default="Mjlab-Piplus-Ball-MountMin-BlindOnBall")
 parser.add_argument("--num-envs", type=int, default=128)
 parser.add_argument("--seconds", type=float, default=20.0)
+parser.add_argument("--seed", type=int, default=None, help="env seed (eval_policy.py uses 0)")
 args = parser.parse_args()
 
 p = yaml.safe_load(Path(args.onnx).with_suffix(".yaml").read_text())["mount_ball_node"][
@@ -51,10 +52,13 @@ dev = "cuda:0" if torch.cuda.is_available() else "cpu"
 cfg = load_env_cfg(args.task, play=True)
 cfg.scene.num_envs = args.num_envs
 cfg.episode_length_s = args.seconds
+if args.seed is not None:
+    cfg.seed = args.seed
 kin = cfg.observations["actor"].terms["ball_pos"].params.get("kinematic") is not None
 if kin:  # the node's estimate has no error model; compare against the env's without it
     cfg.observations["actor"].terms["ball_pos"].params["kin_bias"] = 0.0
-env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg, device=dev))
+clip = load_rl_cfg(args.task).clip_actions  # the env must clip as in training and on the robot
+env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg, device=dev), clip_actions=clip)
 u = env.unwrapped
 robot, n = u.scene["robot"], args.num_envs
 sess = ort.InferenceSession(args.onnx, providers=["CPUExecutionProvider"])
@@ -70,6 +74,7 @@ builders = [
         # true per-env radius here; on the robot the YAML's (the ball in use)
         None,
         p["on_ball"].get("ankle_above_contact", 0.045),
+        j.get("action_clip"),
     )
     for _ in range(n)
 ]
