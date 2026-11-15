@@ -12,6 +12,7 @@ from .piplus_ball_mount_curriculum_cfg import (
     piplus_ball_mount_curriculum_ppo_runner_cfg,
 )
 from .piplus_ball_mount_imunoise_cfg import piplus_ball_mount_imunoise_env_cfg
+from .piplus_ball_mount_robotfit_cfg import piplus_ball_mount_robotfit_env_cfg
 from .piplus_ball_mount_selfcontact_cfg import piplus_ball_mount_selfcontact_env_cfg
 from .piplus_ball_mount_taplimit_cfg import piplus_ball_mount_taplimit_env_cfg
 from .piplus_ball_mountmin_env_cfg import (
@@ -80,6 +81,7 @@ for suffix, flags in VARIANTS.items():
 # -TapLimit: end the episode on too many taps after the first mount (docs/mount_tap_limit).
 # -ActFit: leg dynamics, PD gain scales and lag (10-25 ms) fit to rosbags (docs/mount_actuator_fit).
 # -ComCenter: dense rewards for a centred, still CoM and a tighter stance gate (docs/mount_com_center).
+# -RobotFit: DC-motor torque-speed curve on the legs, stack arm geometry (docs/mount_robot_fit).
 _CURRICULUM = piplus_ball_mount_curriculum_env_cfg
 _FULL_THIGH = dict(straight=False)
 _FULL_THIGH_RAMP = dict(_FULL_THIGH, ramp=True)
@@ -87,6 +89,7 @@ _FULL_THIGH_RAMP_EXCESS = dict(_FULL_THIGH_RAMP, excess0=EARLY_ACTION_EXCESS)
 _NOTAP = dict(_FULL_THIGH_RAMP_EXCESS, notap=True)
 _NOTAP_SUFFIX = "-FullThigh-Ramp-Excess-NoTap"
 _LEGGAP_SUFFIX = _NOTAP_SUFFIX + "-LegGap"
+_COMCENTER_SUFFIX = _LEGGAP_SUFFIX + "-ActFit-ComCenter"
 CURRICULUM_VARIANTS = {
     "": (_CURRICULUM, {}, None),
     "-FullThigh": (_CURRICULUM, _FULL_THIGH, None),
@@ -104,6 +107,7 @@ CURRICULUM_VARIANTS = {
     _NOTAP_SUFFIX + "-LegGap-TapLimit": (piplus_ball_mount_taplimit_env_cfg, {}, MAX_ACTION_STD),
     _NOTAP_SUFFIX + "-LegGap-ActFit": (piplus_ball_mount_actfit_env_cfg, {}, MAX_ACTION_STD),
     _LEGGAP_SUFFIX + "-ActFit-ComCenter": (piplus_ball_mount_comcenter_env_cfg, {}, MAX_ACTION_STD),
+    _COMCENTER_SUFFIX + "-RobotFit": (piplus_ball_mount_robotfit_env_cfg, {}, MAX_ACTION_STD),
 }
 
 for suffix, (factory, flags, max_std) in CURRICULUM_VARIANTS.items():

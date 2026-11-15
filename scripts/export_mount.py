@@ -22,9 +22,10 @@ import onnxruntime as ort
 import torch
 import yaml
 
+from mjlab.actuator.pd_actuator import IdealPdActuator
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
-from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
+from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 
 import mjlab_piplus  # noqa: F401  (registers tasks)
 from mjlab_piplus.common.ball_stance import ON_BALL_Z_CENTER
@@ -43,9 +44,12 @@ args = parser.parse_args()
 
 cfg = load_env_cfg(args.task, play=True)
 cfg.scene.num_envs = 1
-env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg, device="cpu"))
+rl_cfg = load_rl_cfg(args.task)
+# The runner's clip of the raw output (bounded-action tasks); the ONNX model does not contain it.
+env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg, device="cpu"), clip_actions=rl_cfg.clip_actions)
 u = env.unwrapped
-runner = MjlabOnPolicyRunner(env, asdict(load_rl_cfg(args.task)), device="cpu")
+runner_cls = load_runner_cls(args.task) or MjlabOnPolicyRunner
+runner = runner_cls(env, asdict(rl_cfg), device="cpu")
 runner.load(args.checkpoint, load_cfg={"actor": True}, strict=True, map_location="cpu")
 out = Path(args.out)
 runner.export_policy_to_onnx(str(out), f"{args.name}.onnx")
@@ -69,17 +73,36 @@ mj = u.sim.mj_model
 robot = u.scene["robot"]
 act = {mj.actuator(f"robot/{n}").trnid[0]: mj.actuator(f"robot/{n}") for n in robot.actuator_names}
 jid = {n: mj.joint(f"robot/{n}").id for n in names}
-limits = {
-    n: tuple(float(x) for x in mj.joint(f"robot/{n}").range) for n in names
-}  # the task's model (-Straight narrows the thigh)
+# Gains per joint: explicit PD actuators (-RobotFit legs) hold them in torch, not in the MuJoCo
+# actuator (gain 1, no bias); their defaults are the values before the gain randomization.
+gains = {
+    n: (float(a.default_stiffness[0, k]), float(a.default_damping[0, k]))
+    for a in robot.actuators
+    if isinstance(a, IdealPdActuator)
+    for k, n in enumerate(a.target_names)
+}
+for n in names:
+    if n not in gains:
+        gains[n] = (float(act[jid[n]].gainprm[0]), float(-act[jid[n]].biasprm[2]))
+# Target limits: the action term's clip, which training applied (-RobotFit widens the hip roll
+# range of the model, not the clip); without a clip the joint range of the task's model
+# (-Straight narrows the thigh).
+if term.cfg.clip is not None:
+    limits = {  # the clip tensor is float32
+        n: tuple(round(float(x), 6) for x in term._clip[0, i].tolist()) for i, n in enumerate(names)
+    }
+else:
+    limits = {n: tuple(float(x) for x in mj.joint(f"robot/{n}").range) for n in names}
 ball_term = cfg.observations["actor"].terms["ball_pos"].params
 params = {
     "model": f"{args.name}.onnx",
     "joints": {
         "ordered_relevant_joint_names": names,
         "walkready_state": [float(x) for x in term._offset[0].tolist()],
-        "kp": [float(act[jid[n]].gainprm[0]) for n in names],
-        "kd": [float(-act[jid[n]].biasprm[2]) for n in names],
+        "kp": [gains[n][0] for n in names],
+        "kd": [gains[n][1] for n in names],
+        # Clip of the raw output before scaling (null: none); also the "last action" input.
+        "action_clip": None if rl_cfg.clip_actions is None else float(rl_cfg.clip_actions),
         "action_scales": [
             float(x) for x in torch.as_tensor(term._scale).expand(len(names)).tolist()
         ],
