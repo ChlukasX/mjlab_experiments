@@ -1,6 +1,6 @@
 # mount_lineage: the experiments that led to the ball-mount policy `cc2-fall50`
 
-Status: finished (Nov 14 2026).
+Status: finished (Nov 14 2026). After this document, the selected policy was refit to the real robot and retrained with an on-ball latch the robot can compute: [mount_robot_fit](../mount_robot_fit/mount_robot_fit.md), [mount_kin_latch](../mount_kin_latch/mount_kin_latch.md). The deploy policy is `kl1-kinlatch` `model_38200`.
 Code: none. This document links the experiments; each experiment owns its code, its runs and its numbers.
 Tasks: `Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter` (the task of the selected policy).
 Log: none.
