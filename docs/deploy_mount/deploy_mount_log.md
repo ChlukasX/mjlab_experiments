@@ -164,3 +164,62 @@ uv run --with onnxruntime python scripts/sim2sim_onnx.py --onnx deploy/bitbots/m
 ```
 
 The motor curve is a property of the real actuator, so the node does not reproduce it. The YAML has no curve parameters.
+
+## On-ball latch from the robot's signals (Nov 15 2026)
+
+The latch of every exported policy fires when the base (IMU) is more than 0.42 m above the floor while upright. The robot has no floor reference. From the IMU and the leg kinematics it gets the base height above its lowest sole corner: equal to the floor height while a foot stands on the floor, but measured to the free foot once both feet are off the floor.
+
+**Probe `--latch-kinematic`** (new flag of `scripts/eval_policy.py`): the latch reads the base height above the lowest sole corner (`sole_clearance`) instead of the height above the floor, with the threshold of the task (0.42 m), or the threshold minus `--latch-height-bias`. Policy `rf1-robotfit` `model_37450`, task `-RobotFit`, 512 envs, seed 0:
+
+| Latch signal and threshold | Latch fired | Fired at (median) | Success | Survived |
+|---|---|---|---|---|
+| height above the floor, 0.42 m (training) | 100% | 0.68 s | 84% | 87% |
+| above the lowest sole corner, 0.42 m | 0-1% (seeds 0, 1) | — | 9-10% | 9-11% |
+| above the lowest sole corner, 0.385 m | 100% | 0.24 s | 68% | 69% |
+| above the lowest sole corner, 0.39 m | 100% | 0.28 s | 83% | 88% |
+| above the lowest sole corner, 0.395 m | 99% | 0.30 s | 78% | 84% |
+| above the lowest sole corner, 0.40 m | 92% | 0.32 s | 61% | 64% |
+| above the lowest sole corner, 0.405 m | 54% | 0.32 s | 33% | 35% |
+
+The kinematic height peaks at 0.405 m (median per episode; p90 0.411 m), the floor height at 0.536 m: the floor height passes 0.42 m only after both feet are off the floor. Without the latch the policy fails (9%). A threshold of 0.39 m works in the simulation, but 5 mm off costs 5 to 15 points, and the robot's kinematic height has errors of about 1 cm (encoder bias). The first row is a check of the probe: the same wrapper with the lowest corner set to the floor (0 m) reproduces the trained result. That check and the per-episode maxima of the heights came from a copy of `eval_policy.py` with these lines changed (one-off, not kept): `lowest = sole_clearance(env, env._kin_feet).min(dim=-1).values * 0.0`, and the maxima of `height` and of `root_link_pos_w[:, 2]` over the episode steps.
+
+**Sole gap.** A signal with more margin: the vertical gap between the lowest corners of the two soles, about 0 standing and the ball top height (0.166 m or more) with one foot on the ball and the other on the floor. A copy of `eval_policy.py` with `--latch-kinematic` (one-off, not kept) replaced the latch height and threshold by
+
+```python
+cl = sole_clearance(env, env._kin_feet)
+height = cl.max(dim=-1).values - cl.min(dim=-1).values  # sole gap
+height = height + env._gap_err  # per episode, uniform +-GAP_ERR, drawn at the episode start
+threshold = float(os.environ["GAP"])
+```
+
+| Sole gap threshold | Gap error | Latch fired, at (median) | Success | Survived |
+|---|---|---|---|---|
+| 0.06 m | 0 / ±1.5 cm | 100%, 0.20 s | 46% / 43% | 48% / 46% |
+| 0.10 m | 0 / ±1.5 cm | 100%, 0.22 s | 62% / 62% | 64% / 65% |
+| 0.14 m | 0 / ±1.5 cm | 100%, 0.26 s | 83% / 79% | 85% / 83% |
+
+The low thresholds fire while a foot swings up, before it is on the ball; `rf1` was not trained for that. The latch on the sole gap is trained in [mount_kin_latch](../mount_kin_latch/mount_kin_latch.md).
+
+## Export of `kl1-kinlatch` (Nov 16 2026)
+
+Policy: `kl1-kinlatch` `model_38200` (task `Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter-RobotFit-KinLatch`), selected in [mount_kin_latch](../mount_kin_latch/mount_kin_latch.md). It replaces `rf1-robotfit` for the deploy. Files: `deploy/bitbots/mount_ball_kl1.{onnx,yaml}` (not in git; the earlier files are kept).
+
+Changes before the export:
+
+- `scripts/export_mount.py`: `on_ball.mode` is `sole_gap` for a task whose `ball_pos` term has the parameter `gap`, with `on_ball.sole_gap` (the threshold, m) and `on_ball.sole_corners` (the four sole corners in the ankle roll link frame, `SOLE_CORNERS` of the training); for the other tasks `base_height` with `on_ball.height`, as before.
+- `deploy/bitbots/mount_obs.py` (`MountObs`): new arguments `on_ball_mode` (default `base_height`, the old behavior), `on_ball_sole_gap`, `sole_corners`; new method `sole_gap(ankle_pos_b, ankle_rot_b, gravity_b)`; `build` takes the ankle roll link rotations in the IMU frame (`ankle_rot_b`, [2, 3, 3]) and needs them every step in mode `sole_gap`.
+- `scripts/sim2sim_onnx.py`: passes the ankle roll link rotations in the base frame and the latch settings of the YAML to `MountObs`; sets the gap error of the env to 0 (the node has no error model), as it does for `kin_bias`.
+
+```
+uv run --with onnxruntime python scripts/export_mount.py --task Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter-RobotFit-KinLatch --checkpoint logs/rsl_rl/piplus_ball_mountmin_curriculum_fullthigh_ramp_excess_notap_leggap_actfit_comcenter_robotfit_kinlatch/2026-11-15_17-17-31_kl1-kinlatch/model_38200.pt --name mount_ball_kl1
+```
+
+ONNX against PyTorch: max difference 5.1e-6. YAML: as `mount_ball_rf1.yaml`, but `on_ball`: `mode: sole_gap`, `sole_gap: 0.12`, `sole_corners` (x −0.10 and 0.065 m, y ±0.035 m, z −0.05 m in the ankle roll link frame), `max_tilt: 0.79`, no `height`.
+
+**sim2sim** (512 envs, 20 s, mount spawn, seed 0): **success 82%, survived 86%**; robot-side observation against training observation 1.31e-6, including the ball input, so the latch computed by `MountObs.sole_gap` fires on the same step as the training latch; first-step targets identical. `eval_policy.py` with the same seed (gap error ±0.015 m): 82% and 88%. The `rf1` export (YAML without `on_ball.mode`) through the changed scripts: 85% and 88%, observation difference 1.37e-6.
+
+```
+uv run --with onnxruntime python scripts/sim2sim_onnx.py --onnx deploy/bitbots/mount_ball_kl1.onnx --task Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter-RobotFit-KinLatch --num-envs 512 --seed 0
+```
+
+**Robot frames.** The sole corner frames of `piplus_description` (`r_sole_front_left` and the others) lie 1 to 2 cm from the training corners (in the ankle roll link frame: front x 0.049 m against 0.065 m, back x −0.111 m against −0.10 m). The node must use the corners of the YAML on the ankle roll link frames, not the sole corner frames.

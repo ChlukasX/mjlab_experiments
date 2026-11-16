@@ -170,6 +170,12 @@ parser.add_argument(
     help="floor-contact termination checks all physics steps of a control step, not only the last",
 )
 parser.add_argument(
+    "--latch-kinematic",
+    action="store_true",
+    help="BlindOnBall: the on-ball latch reads the base height above the lowest sole corner (what "
+    "the robot gets from the IMU and leg kinematics), not above the floor; prints when it fired",
+)
+parser.add_argument(
     "--mount-fraction",
     type=float,
     default=None,
@@ -253,6 +259,34 @@ if args.encoder_bias is not None:
     actor.terms["joint_pos"].params["biased"] = True
 if args.latch_height_bias:
     actor.terms["ball_pos"].params["height_threshold"] -= args.latch_height_bias
+if args.latch_kinematic:
+    # The robot has no floor reference: base height = height above the lowest sole corner, which
+    # is the floor while a foot stands on it and the free foot once both feet are off the floor.
+    # The latch is sticky, so it must fire while the true and the kinematic height still agree.
+    term = actor.terms["ball_pos"]
+    live, params = term.func, term.params
+    threshold, max_tilt = params["height_threshold"], params.get("max_tilt", 0.35)
+    params["height_threshold"] = 1e9  # the term itself never latches; the wrapper does
+
+    def kinematic_latch_ball_pos(env, **kw):
+        if hasattr(env, "_on_ball_latch"):
+            if not hasattr(env, "_kin_feet"):
+                env._kin_feet = SceneEntityCfg(
+                    "robot", body_names=("r_ankle_roll_link", "l_ankle_roll_link")
+                )
+                env._kin_feet.resolve(env.scene)
+                env._kin_latch_step = torch.full((env.num_envs,), -1, device=env.device)
+            rb = env.scene["robot"].data
+            lowest = sole_clearance(env, env._kin_feet).min(dim=-1).values
+            height = rb.root_link_pos_w[:, 2] - lowest
+            upright = -rb.projected_gravity_b[:, 2] > math.cos(max_tilt)
+            fire = (height > threshold) & upright & (env.episode_length_buf > 0)
+            first = fire & ~env._on_ball_latch & (env._kin_latch_step < 0)
+            env._kin_latch_step[first] = env.episode_length_buf[first]
+            env._on_ball_latch |= fire
+        return live(env, **kw)
+
+    term.func = kinematic_latch_ball_pos
 if args.kp_range is not None:
     cfg.events["pd_gains"].params["kp_range"] = cfg.events["pd_gains"].params["kd_range"] = tuple(
         args.kp_range
@@ -506,6 +540,14 @@ print(
     f"overall success {success.float().mean().item():.0%}, survived {(~failed).float().mean().item():.0%}, "
     f"strict success (free foot off the ball) {strict.float().mean().item():.0%}, level success {level.float().mean().item():.0%}"
 )
+if args.latch_kinematic:
+    fired = u._kin_latch_step >= 0
+    t_latch = u._kin_latch_step[fired].float() * u.step_dt
+    print(
+        f"kinematic latch: fired in {fired.float().mean().item():.0%} of the envs (first episode), "
+        f"median {t_latch.median().item() if fired.any() else float('nan'):.2f} s after the start; "
+        f"success where it never fired {success[~fired].float().mean().item() if (~fired).any() else float('nan'):.0%}"
+    )
 roll = torch.cat(roll_max)
 print(
     f"ankle roll in the stance: median max |q| {roll.median().item():.2f} rad, at the stop (> 0.62) {(roll > 0.62).float().mean().item():.0%}"
