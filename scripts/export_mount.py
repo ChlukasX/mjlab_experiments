@@ -28,7 +28,7 @@ from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 
 import mjlab_piplus  # noqa: F401  (registers tasks)
-from mjlab_piplus.common.ball_stance import ON_BALL_Z_CENTER
+from mjlab_piplus.common.ball_stance import ON_BALL_Z_CENTER, SOLE_CORNERS
 from mjlab_piplus.common.football import BALL_SIZES
 from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mountmin_env_cfg import (
     START_HOLD_S,
@@ -112,7 +112,17 @@ params = {
         "upper_limits": [limits[n][1] for n in names],
     },
     "on_ball": {
-        "height": float(ball_term["height_threshold"]),
+        # -KinLatch: the latch reads the gap between the lowest corners of the two soles (corners
+        # in the ankle roll link frame, as in training); earlier tasks: the base height.
+        **(
+            {
+                "mode": "sole_gap",
+                "sole_gap": float(ball_term["gap"]),
+                "sole_corners": [list(c) for c in SOLE_CORNERS],
+            }
+            if "gap" in ball_term
+            else {"mode": "base_height", "height": float(ball_term["height_threshold"])}
+        ),
         "max_tilt": float(ball_term["max_tilt"]),
         # -KinBall: kinematic ball estimate on the ball. Set to the real ball's radius (m);
         # null = zeros on the ball. Default: size 5.

@@ -26,7 +26,13 @@ from mjlab.envs import ManagerBasedRlEnv
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
-from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse
+from mjlab.utils.lab_api.math import (
+    matrix_from_quat,
+    quat_apply,
+    quat_apply_inverse,
+    quat_conjugate,
+    quat_mul,
+)
 
 import mjlab_piplus  # noqa: F401  (registers tasks)
 from mjlab_piplus.common.ball_stance import COM_OVER_BALL, STAND_FOOT_Z, ball_radii
@@ -57,6 +63,8 @@ if args.seed is not None:
 kin = cfg.observations["actor"].terms["ball_pos"].params.get("kinematic") is not None
 if kin:  # the node's estimate has no error model; compare against the env's without it
     cfg.observations["actor"].terms["ball_pos"].params["kin_bias"] = 0.0
+if "gap" in cfg.observations["actor"].terms["ball_pos"].params:  # -KinLatch: same, for the gap
+    cfg.observations["actor"].terms["ball_pos"].params["gap_error"] = 0.0
 clip = load_rl_cfg(args.task).clip_actions  # the env must clip as in training and on the robot
 env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg, device=dev), clip_actions=clip)
 u = env.unwrapped
@@ -69,12 +77,15 @@ builders = [
         j["lower_limits"],
         j["upper_limits"],
         j["action_scales"][0],
-        p["on_ball"]["height"],
+        p["on_ball"].get("height", 0.0),
         p["on_ball"]["max_tilt"],
         # true per-env radius here; on the robot the YAML's (the ball in use)
         None,
         p["on_ball"].get("ankle_above_contact", 0.045),
         j.get("action_clip"),
+        p["on_ball"].get("mode", "base_height"),
+        p["on_ball"].get("sole_gap"),
+        p["on_ball"].get("sole_corners"),
     )
     for _ in range(n)
 ]
@@ -125,10 +136,21 @@ for step in range(steps):
         quat_apply(pose[..., 3:7], torch.tensor([0.0, 0.0, 1.0], device=dev).expand(n, 2, 3)),
     )
     ank, nrm = rel.cpu().numpy(), nrm.cpu().numpy()
+    # Ankle roll link rotations in the base (IMU) frame, as the node gets them from tf.
+    root_conj = quat_conjugate(robot.data.root_link_quat_w)[:, None].expand(-1, 2, -1)
+    rot = matrix_from_quat(quat_mul(root_conj, pose[..., 3:7])).cpu().numpy()
     obs = np.stack(
         [
             b.build(
-                q[i], dq[i], quat_to_gravity(quat[i]), gyro[i], ball[i], height[i], ank[i], nrm[i]
+                q[i],
+                dq[i],
+                quat_to_gravity(quat[i]),
+                gyro[i],
+                ball[i],
+                height[i],
+                ank[i],
+                nrm[i],
+                rot[i],
             )
             for i, b in enumerate(builders)
         ]
