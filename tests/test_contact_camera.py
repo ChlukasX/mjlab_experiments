@@ -127,3 +127,107 @@ def test_latency_fits_the_pending_slots() -> None:
     assert cam.LATENCY_RANGE[1] < cam.PENDING / cam.CAMERA_RATE_HZ
     assert math.isclose(1.0 / (cam.CAMERA_RATE_HZ * 0.02), 5.0)
 
+
+CONTACT_GATE = CAMERA + "-CGate"
+
+
+@pytest.mark.parametrize("play", [False, True])
+def test_contact_gate_changes_only_the_contact_term(play: bool) -> None:
+    from mjlab_piplus.tasks.ball_mount_min import piplus_ball_mount_contactgate_cfg as cg
+
+    a, b = _cfg(CAMERA, play), _cfg(CONTACT_GATE, play)
+    for group in ("actor", "critic"):
+        assert list(a.observations[group].terms) == list(b.observations[group].terms)
+    assert list(a.rewards) == list(b.rewards)
+    assert list(a.events) == list(b.events)
+    assert list(a.curriculum) == list(b.curriculum)
+    func = b.curriculum["contact"].func
+    assert func is (bc.contact_ramp if play else cg.contact_gate)
+
+
+def test_contact_gate_levels() -> None:
+    from mjlab_piplus.tasks.ball_mount_min import piplus_ball_mount_contactgate_cfg as cg
+
+    nxt, t, top = cg.next_contact_level, cg.COM_GATE_SHARE, len(cg.CONTACT_GATE_LEVELS) - 1
+    long = 10_000.0
+    assert nxt(0, 8, long, long, t) == 1  # up on the threshold
+    assert nxt(0, 8, cg.GATE_MIN_ITERS - 1, long, t) == 0  # waits at the level
+    assert nxt(top, 8, long, long, 1.0) == top  # the last level stays
+    assert nxt(5, 8, long, long, 0.5 * t) == 4  # down below the factor
+    assert nxt(5, 8, long, long, cg.GATE_DOWN_FACTOR * t) == 5  # hold between
+    assert nxt(5, 8, cg.GATE_HOLD_ITERS - 1, long, 0.0) == 5  # down waits at the level
+    assert nxt(5, 3, long, cg.MIN_ITERS - 1, 0.0) == 5  # down waits after a stage advance
+    assert nxt(0, 8, long, long, 0.0) == 0  # never below 0
+    assert nxt(0, 0, long, long, cg.THRESHOLD[0]) == 1  # earlier stages: their threshold
+    assert cg.CONTACT_GATE_LEVELS[0] == 0.0 and cg.CONTACT_GATE_LEVELS[-1] == 1.0
+
+
+def test_contact_gate_writes_the_split_contact() -> None:
+    from types import SimpleNamespace
+
+    from mjlab_piplus.tasks.ball_mount_min import piplus_ball_mount_contactgate_cfg as cg
+
+    n, tc = 8, 0.02
+    model = SimpleNamespace(
+        geom_solref=torch.tensor([[tc, 1.0]]).repeat(n, 1, 1),
+        geom_friction=torch.tensor([[0.6, 0.01, 0.001]]).repeat(n, 1, 1),
+    )
+    ball = SimpleNamespace(indexing=SimpleNamespace(geom_ids=[0]), geom_names=["ball_geom"])
+    env = SimpleNamespace(
+        num_envs=n,
+        device="cpu",
+        sim=SimpleNamespace(model=model),
+        scene={"ball": ball},
+        common_step_counter=0,
+        _cur_stage=8,
+        _cur_t0=0,
+        _cur_share=0.0,
+    )
+    out = cg.contact_gate(env, None, SimpleNamespace(name="ball"), start_level=5)
+    assert float(out["contact_gate"]) == 0.5
+    k0, b0 = bc.direct_solref(torch.tensor(tc))
+    target = env._cgate_target
+    assert torch.allclose(-model.geom_solref[:, 0, 0], target[:, 0])  # stiffness: draw
+    assert torch.allclose(model.geom_friction[:, 0, 1], target[:, 2])  # torsional: draw
+    assert torch.allclose(-model.geom_solref[:, 0, 1], b0 + 0.5 * (target[:, 1] - b0))
+    roll = bc.TRAINED_ROLLING + 0.5 * (target[:, 3] - bc.TRAINED_ROLLING)
+    assert torch.allclose(model.geom_friction[:, 0, 2], roll)
+
+
+def test_contact_gate_damping_range_and_hold() -> None:
+    from types import SimpleNamespace
+
+    from mjlab_piplus.tasks.ball_mount_min import piplus_ball_mount_contactgate_cfg as cg
+
+    n = 8
+    model = SimpleNamespace(
+        geom_solref=torch.tensor([[0.02, 1.0]]).repeat(n, 1, 1),
+        geom_friction=torch.tensor([[0.6, 0.01, 0.001]]).repeat(n, 1, 1),
+    )
+    ball = SimpleNamespace(indexing=SimpleNamespace(geom_ids=[0]), geom_names=["ball_geom"])
+    env = SimpleNamespace(
+        num_envs=n,
+        device="cpu",
+        sim=SimpleNamespace(model=model),
+        scene={"ball": ball},
+        common_step_counter=10**6,
+        _cur_stage=8,
+        _cur_t0=0,
+        _cur_share=0.0,  # would step a level down without the hold
+    )
+    top = len(cg.CONTACT_GATE_LEVELS) - 1
+    for _ in range(3):
+        out = cg.contact_gate(
+            env,
+            None,
+            SimpleNamespace(name="ball"),
+            top,
+            gate_from_stage=9,
+            damping_lo=20,
+            damping_hi=20,
+            sliding=0.4,
+        )
+        env.common_step_counter += 10**6
+    assert float(out["contact_gate"]) == 1.0
+    assert torch.allclose(-model.geom_solref[:, 0, 1], torch.full((n,), 20.0))
+    assert torch.allclose(model.geom_friction[:, 0, 0], torch.full((n,), 0.4))

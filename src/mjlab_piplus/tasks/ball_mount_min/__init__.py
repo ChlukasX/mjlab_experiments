@@ -6,6 +6,7 @@ from .piplus_ball_mount_actfit_cfg import piplus_ball_mount_actfit_env_cfg
 from .piplus_ball_mount_camera_cfg import piplus_ball_mount_camera_env_cfg
 from .piplus_ball_mount_comcenter_cfg import piplus_ball_mount_comcenter_env_cfg
 from .piplus_ball_mount_contact_cfg import piplus_ball_mount_contact_env_cfg
+from .piplus_ball_mount_contactgate_cfg import piplus_ball_mount_contactgate_env_cfg
 from .piplus_ball_mount_curriculum_cfg import (
     EARLY_ACTION_EXCESS,
     MAX_ACTION_STD,
@@ -88,6 +89,7 @@ for suffix, flags in VARIANTS.items():
 # -KinLatch: on-ball latch on the gap between the soles, which the robot has (docs/mount_kin_latch).
 # -Contact: ball contact of the Bit-Bots simulation, ramped in (docs/mount_ball_contact).
 # -Camera: ball input before the latch from a camera pipeline model (docs/ball_perception).
+# -CGate: damping and rolling friction of the contact on a stance gate (docs/mount_contact_gate).
 _CURRICULUM = piplus_ball_mount_curriculum_env_cfg
 _FULL_THIGH = dict(straight=False)
 _FULL_THIGH_RAMP = dict(_FULL_THIGH, ramp=True)
@@ -98,6 +100,7 @@ _LEGGAP_SUFFIX = _NOTAP_SUFFIX + "-LegGap"
 _COMCENTER_SUFFIX = _LEGGAP_SUFFIX + "-ActFit-ComCenter"
 _ROBOTFIT_SUFFIX = _COMCENTER_SUFFIX + "-RobotFit"
 _KINLATCH_SUFFIX = _ROBOTFIT_SUFFIX + "-KinLatch"
+_CAMERA_SUFFIX = _KINLATCH_SUFFIX + "-Contact-Camera"
 CURRICULUM_VARIANTS = {
     "": (_CURRICULUM, {}, None),
     "-FullThigh": (_CURRICULUM, _FULL_THIGH, None),
@@ -119,6 +122,7 @@ CURRICULUM_VARIANTS = {
     _ROBOTFIT_SUFFIX + "-KinLatch": (piplus_ball_mount_kinlatch_env_cfg, {}, MAX_ACTION_STD),
     _KINLATCH_SUFFIX + "-Contact": (piplus_ball_mount_contact_env_cfg, {}, MAX_ACTION_STD),
     _KINLATCH_SUFFIX + "-Contact-Camera": (piplus_ball_mount_camera_env_cfg, {}, MAX_ACTION_STD),
+    _CAMERA_SUFFIX + "-CGate": (piplus_ball_mount_contactgate_env_cfg, {}, MAX_ACTION_STD),
 }
 
 for suffix, (factory, flags, max_std) in CURRICULUM_VARIANTS.items():

@@ -73,7 +73,7 @@ Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone. The
 
 ## Registered Tasks
 
-One task ID per row (60 tasks). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
+One task ID per row (61 tasks). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
 
 | Task ID | Description |
 |---|---|
@@ -137,6 +137,7 @@ One task ID per row (60 tasks). The index in `docs/README.md` maps each experime
 | `Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter-RobotFit-KinLatch` | Adds `KinLatch` |
 | `Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter-RobotFit-KinLatch-Contact` | Adds `Contact` |
 | `Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter-RobotFit-KinLatch-Contact-Camera` | Adds `Camera` |
+| `Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter-RobotFit-KinLatch-Contact-Camera-CGate` | Adds `CGate` |
 
 Flag legend:
 
@@ -169,6 +170,7 @@ Flag legend:
 - `KinLatch`: the on-ball latch of the actor input `ball_pos` fires on the vertical gap between the lowest corners of the two soles (above 0.12 m, with a per-episode error of ±0.015 m) while upright, instead of on the base height above the floor, which the robot cannot measure. The observation terms and sizes, the rewards, the robot model, and the network are the same as in `RobotFit`.
 - `Contact`: the ball contact of the Bit-Bots simulation (`bitbots_mujoco_sim`). The ball has contact priority over the feet, so its parameters act on the foot-ball contact: condim 6, the sliding friction of the `ball_friction` event (0.3-1.2), and per environment a torsional friction 0.005-0.02 m, a rolling friction 0.005-0.02 m, and a direct solref (stiffness 2500-10000, damping 10-40; the simulation has 0.01, 0.01, -5000, -20). Curriculum term `contact`: training ramps the contact in from the trained one over 1500 iterations; play uses the full contact. The observations, the rewards, the robot model, and the network are the same as in `KinLatch`.
 - `Camera`: the actor input `ball_pos` before the on-ball latch comes from a model of the camera pipeline of the robot: the head tracks the estimate, ZED Mini pinhole camera (672 x 376 px), 10 Hz detections of the visible ball (rays against the robot geoms), pixel noise, inverse perspective mapping with a per-episode orientation and plane height error, 50-150 ms latency, and the estimate held between detections. After the latch the kinematic ball estimate of `KinLatch` is unchanged. The observation terms and sizes, the rewards, and the network are the same as in `Contact`.
+- `CGate`: training replaces the fixed ramp of the curriculum term `contact` with a stance gate (`contact_gate`). Stiffness and torsional friction take the drawn values of `Contact` from the first step. Damping and rolling friction move from the trained contact to the draw in 11 levels (0, 0.1, ..., 1.0). A level goes up after at least 200 iterations at the level when the running stance share of `stage_curriculum` reaches the advance threshold of the stage (stage 8: 0.4). It goes down when the share falls below 0.75 of the threshold. Play config, observations, rewards, robot model, and network are the same as in `Camera`.
 
 ## Architecture
 
@@ -198,7 +200,7 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `src/mjlab_piplus/tasks/ball/`, `ball_arms/`, `ball_small/` | Balance on a ball: large ball, large ball with arms, football (`ball_small` is the base of the later ball families) |
 | `src/mjlab_piplus/tasks/ball_mount/` | `piplus_ball_mount_env_cfg.py`: Mount and Balance-Size1 tasks and the shared reward and observation functions. `piplus_ball_mountbalance_env_cfg.py`: one policy for mount and balance. `events.py`: reset and randomization events, viewer spawn-mode dropdown |
 | `src/mjlab_piplus/tasks/ball_mount_curriculum/` | `MountCurr` tasks: ball lock and potential-based reward |
-| `src/mjlab_piplus/tasks/ball_mount_min/` | `piplus_ball_mountmin_env_cfg.py`: the `MountMin` family with its feature flags. `piplus_ball_mount_curriculum_cfg.py`: the staged curriculum. `piplus_ball_mount_selfcontact_cfg.py`: the `LegGap` task (leg-to-leg distance penalty). `piplus_ball_mount_imunoise_cfg.py`: the `ImuNoise` task (lower IMU noise on the `LegGap` task). `piplus_ball_mount_taplimit_cfg.py`: the `TapLimit` task (tap-budget termination on the `LegGap` task). `piplus_ball_mount_actfit_cfg.py`: the `ActFit` task (fitted actuator dynamics and latency on the `LegGap` task). `piplus_ball_mount_comcenter_cfg.py`: the `ComCenter` task (CoM rewards and stance gate on the `ActFit` task). `piplus_ball_mount_robotfit_cfg.py`: the `RobotFit` task (DC-motor leg actuators and stack arm geometry on the `ComCenter` task). `piplus_ball_mount_kinlatch_cfg.py`: the `KinLatch` task (on-ball latch on the sole gap, on the `RobotFit` task). `piplus_ball_mount_contact_cfg.py`: the `Contact` task (ball contact of the Bit-Bots simulation, on the `KinLatch` task). `piplus_ball_mount_camera_cfg.py`: the `Camera` task (camera pipeline model for the ball input, on the `Contact` task). `__init__.py`: the variant tables (`VARIANTS` for `MountMin`, `CURRICULUM_VARIANTS` for the curriculum) |
+| `src/mjlab_piplus/tasks/ball_mount_min/` | `piplus_ball_mountmin_env_cfg.py`: the `MountMin` family with its feature flags. `piplus_ball_mount_curriculum_cfg.py`: the staged curriculum. `piplus_ball_mount_selfcontact_cfg.py`: the `LegGap` task (leg-to-leg distance penalty). `piplus_ball_mount_imunoise_cfg.py`: the `ImuNoise` task (lower IMU noise on the `LegGap` task). `piplus_ball_mount_taplimit_cfg.py`: the `TapLimit` task (tap-budget termination on the `LegGap` task). `piplus_ball_mount_actfit_cfg.py`: the `ActFit` task (fitted actuator dynamics and latency on the `LegGap` task). `piplus_ball_mount_comcenter_cfg.py`: the `ComCenter` task (CoM rewards and stance gate on the `ActFit` task). `piplus_ball_mount_robotfit_cfg.py`: the `RobotFit` task (DC-motor leg actuators and stack arm geometry on the `ComCenter` task). `piplus_ball_mount_kinlatch_cfg.py`: the `KinLatch` task (on-ball latch on the sole gap, on the `RobotFit` task). `piplus_ball_mount_contact_cfg.py`: the `Contact` task (ball contact of the Bit-Bots simulation, on the `KinLatch` task). `piplus_ball_mount_camera_cfg.py`: the `Camera` task (camera pipeline model for the ball input, on the `Contact` task). `piplus_ball_mount_contactgate_cfg.py`: the `CGate` task (damping and rolling friction of the ball contact on a stance gate, on the `Camera` task). `__init__.py`: the variant tables (`VARIANTS` for `MountMin`, `CURRICULUM_VARIANTS` for the curriculum) |
 | `src/mjlab_piplus/tasks/ball_balance_from_mount/` | Balance from recorded hand-off states |
 | `scripts/train.sh` | Launch training with wandb: task menu from the live registry, `--name` (required), `--fg`, `--cpu`. Each run starts detached in its own tmux session `train-<name>` on the tmux server `-L mjlab` |
 | `scripts/eval_policy.py` | Evaluate a checkpoint by ball size and spawn mode. Flags `--probe`, `--audit`, `--gait` and others. `scripts/eval_mountbalance.py` is a shim that runs it (run logs and docs cite the old name) |
@@ -231,7 +233,7 @@ Task modules import from each other. `ball_mount` imports `ball_small`. `ball_mo
 
 **Platform task:** the details (geometry, motion, rewards, events, sim sizes) are in [docs/platform/platform.md](docs/platform/platform.md).
 
-**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 60 tasks.
+**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 61 tasks.
 
 ## Documentation standard
 

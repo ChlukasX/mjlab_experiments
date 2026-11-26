@@ -241,6 +241,11 @@
    "play": "b51886ed021c97223a8f3c3845423a477aa3c9ec81cb3515ba1743ae94cd8ed2",
    "rl": "cd4801938bc6374477f6b1eaa6bde784539b9f5086965c56af5d7f86c9fef2e7"
   },
+  "Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter-RobotFit-KinLatch-Contact-Camera-CGate": {
+   "env": "68cf7148ed0b6aa622e4d278123072415e178dff90c5bb654206188eb243e3b3",
+   "play": "b51886ed021c97223a8f3c3845423a477aa3c9ec81cb3515ba1743ae94cd8ed2",
+   "rl": "b26ab38f0f716b49b13cbbf1f5317ae065ee3ca577d79dd086cbe294622a0d09"
+  },
   "Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ImuNoise": {
    "env": "897eac1e3d334cfcadea7212eba30ff10854d80a636651eb1fbe4b06e59c6566",
    "play": "a54ed74aa80934c2fd459364576683a6290744921e6f35ff1e09fc60851a8891",
