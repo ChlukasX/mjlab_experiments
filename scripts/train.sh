@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Quickstart trainer: wandb logging. Use --tmux to wrap in a tmux session.
+# Quickstart trainer: wandb logging. Each run starts detached in its own tmux session
+# (session train-<name> on the separate server -L mjlab, so it is independent of your tmux).
+# --fg runs in the foreground instead. --tmux is the default and stays accepted.
 # --name is required. The task menu comes from the live task registry (uv run mjx tasks).
 set -euo pipefail
 
@@ -8,7 +10,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 TASK=""
 NUM_ENVS=""
 CPU=0
-TMUX=0
+FG=0
 NAME=""
 EXTRA_ARGS=()
 
@@ -28,7 +30,10 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --tmux)
-      TMUX=1
+      shift
+      ;;
+    --fg)
+      FG=1
       shift
       ;;
     --name)
@@ -52,7 +57,7 @@ done
 
 if [[ -z "$NAME" ]]; then
   echo "error: --name is required. Name every run, e.g. --name cur5-short-slug." >&2
-  echo "usage: bash scripts/train.sh [task] --name <run-name> [--num-envs N] [--cpu] [--tmux]" >&2
+  echo "usage: bash scripts/train.sh [task] --name <run-name> [--num-envs N] [--cpu] [--fg]" >&2
   exit 1
 fi
 
@@ -95,20 +100,26 @@ TRAIN_CMD=(uv run train "$TASK"
   --agent.run-name "$NAME"
   "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
 
-if [[ "$TMUX" -eq 1 ]]; then
-  SESSION="mjlab-train"
-  if tmux has-session -t "$SESSION" 2>/dev/null; then
-    echo "session '$SESSION' already running: tmux attach -t $SESSION"
-    exit 1
-  fi
-
-  tmux new-session -d -s "$SESSION" -n train
-  tmux send-keys -t "$SESSION:train" "$(printf '%q ' "${TRAIN_CMD[@]}")" C-m
-
-  tmux new-window -t "$SESSION" -n viewer
-  tmux send-keys -t "$SESSION:viewer" "# uv run play $TASK --checkpoint-file logs/rsl_rl/<experiment>/<run>/model_N.pt --viewer viser --num-envs 1" C-m
-
-  tmux attach -t "$SESSION"
-else
+if [[ "$FG" -eq 1 ]]; then
   "${TRAIN_CMD[@]}"
+  exit
 fi
+
+# Own server socket: killing or detaching your tmux does not touch the run.
+# The run survives logout only with linger on (loginctl enable-linger).
+T=(env -u TMUX tmux -L mjlab)
+SESSION="train-${NAME//[.:]/-}"
+if "${T[@]}" has-session -t "=$SESSION" 2>/dev/null; then
+  echo "error: session '$SESSION' already running: tmux -L mjlab attach -t $SESSION" >&2
+  exit 1
+fi
+
+"${T[@]}" new-session -d -s "$SESSION" -n train -c "$PWD"
+"${T[@]}" send-keys -t "=$SESSION:train" "$(printf '%q ' "${TRAIN_CMD[@]}")" C-m
+"${T[@]}" new-window -t "=$SESSION" -n viewer -c "$PWD"
+"${T[@]}" send-keys -t "=$SESSION:viewer" "# timeout 15m uv run play $TASK --checkpoint-file logs/rsl_rl/<experiment>/<run>/model_N.pt --viewer viser --num-envs 1" C-m
+
+echo "started '$SESSION' (detached)."
+echo "attach: tmux -L mjlab attach -t $SESSION   list: tmux -L mjlab ls"
+[[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" == yes ]] \
+  || echo "warning: linger is off; the run dies when you log out. Run: loginctl enable-linger" >&2

@@ -32,7 +32,7 @@ This file provides guidance to Claude Code (claude.ai/code) and other coding age
 bash scripts/train.sh --name <run-name>
 bash scripts/train.sh Mjlab-Piplus-Platform --name <run-name> --num-envs 64
 bash scripts/train.sh <task> --name <run-name> [overrides]   # wandb project = task id, default 4096 envs
-bash scripts/train.sh <task> --name <run-name> --tmux          # wrap in tmux session mjlab-train, with a spare viewer window
+bash scripts/train.sh <task> --name <run-name> --fg            # foreground; the default starts detached in tmux (see below)
 bash scripts/train.sh <task> --name <run-name> --cpu           # CPU mode, 64 envs
 
 # Train directly
@@ -67,7 +67,7 @@ uv run mjx clean --dry-run         # preview which checkpoints would be deleted
 uv run mjx clean                   # DELETES intermediate checkpoints (keeps every 5th and each run's last); ask first
 ```
 
-`scripts/train.sh` requires wandb login (`uv run wandb login` or `WANDB_API_KEY` env var). Parallel runs: stagger the launches by about 20 s. `MountBalance` tasks have a Spawn mode dropdown in the viewer. Logs, checkpoints, and run metadata: see `docs/README.md` (Conventions) and `docs/runs_index.md`.
+`scripts/train.sh` requires wandb login (`uv run wandb login` or `WANDB_API_KEY` env var). Attach with `tmux -L mjlab attach -t train-<name>`. A run survives logout only with linger on (`loginctl enable-linger`). Parallel runs: stagger the launches by about 20 s. `MountBalance` tasks have a Spawn mode dropdown in the viewer. Logs, checkpoints, and run metadata: see `docs/README.md` (Conventions) and `docs/runs_index.md`.
 
 Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone. Then `git blame` skips the format-only commits that the file lists. Add the SHA of each new format-only commit to the file.
 
@@ -196,7 +196,7 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `src/mjlab_piplus/tasks/ball_mount_curriculum/` | `MountCurr` tasks: ball lock and potential-based reward |
 | `src/mjlab_piplus/tasks/ball_mount_min/` | `piplus_ball_mountmin_env_cfg.py`: the `MountMin` family with its feature flags. `piplus_ball_mount_curriculum_cfg.py`: the staged curriculum. `piplus_ball_mount_selfcontact_cfg.py`: the `LegGap` task (leg-to-leg distance penalty). `piplus_ball_mount_imunoise_cfg.py`: the `ImuNoise` task (lower IMU noise on the `LegGap` task). `piplus_ball_mount_taplimit_cfg.py`: the `TapLimit` task (tap-budget termination on the `LegGap` task). `piplus_ball_mount_actfit_cfg.py`: the `ActFit` task (fitted actuator dynamics and latency on the `LegGap` task). `piplus_ball_mount_comcenter_cfg.py`: the `ComCenter` task (CoM rewards and stance gate on the `ActFit` task). `piplus_ball_mount_robotfit_cfg.py`: the `RobotFit` task (DC-motor leg actuators and stack arm geometry on the `ComCenter` task). `piplus_ball_mount_kinlatch_cfg.py`: the `KinLatch` task (on-ball latch on the sole gap, on the `RobotFit` task). `__init__.py`: the variant tables (`VARIANTS` for `MountMin`, `CURRICULUM_VARIANTS` for the curriculum) |
 | `src/mjlab_piplus/tasks/ball_balance_from_mount/` | Balance from recorded hand-off states |
-| `scripts/train.sh` | Launch training with wandb: task menu from the live registry, `--name` (required), `--tmux`, `--cpu` |
+| `scripts/train.sh` | Launch training with wandb: task menu from the live registry, `--name` (required), `--fg`, `--cpu`. Each run starts detached in its own tmux session `train-<name>` on the tmux server `-L mjlab` |
 | `scripts/eval_policy.py` | Evaluate a checkpoint by ball size and spawn mode. Flags `--probe`, `--audit`, `--gait` and others. `scripts/eval_mountbalance.py` is a shim that runs it (run logs and docs cite the old name) |
 | `scripts/eval_selfcontact.py`, `scripts/gen_selfcontact_report.py` | Self-contact and close-call probe of a policy (contacts and distances by body pair and gait phase), and its tables |
 | `scripts/check_tasks.py` | Compatibility checks C1, C2, C3 (section Compatibility) |

@@ -128,7 +128,7 @@ def test_train_sh_name_without_value(fake_uv):
 
 def test_train_sh_menu_comes_from_the_registry(fake_uv):
     env, record = fake_uv
-    result = run_train(env, "--name", "t1", "--cpu", stdin="2\n")
+    result = run_train(env, "--name", "t1", "--cpu", "--fg", stdin="2\n")
     assert result.returncode == 0, result.stderr
     assert "1) Mjlab-Piplus-Aaa" in result.stderr
     assert "2) Mjlab-Piplus-Bbb" in result.stderr
@@ -148,9 +148,29 @@ def test_train_sh_stops_when_no_task_is_selected(fake_uv):
 
 def test_train_sh_passes_name_and_extra_args(fake_uv):
     env, record = fake_uv
-    result = run_train(env, "Mjlab-Piplus-Aaa", "--name=t2", "--cpu", "--agent.seed", "3")
+    result = run_train(env, "Mjlab-Piplus-Aaa", "--name=t2", "--cpu", "--fg", "--agent.seed", "3")
     assert result.returncode == 0, result.stderr
     call = record.read_text()
     assert "run train Mjlab-Piplus-Aaa" in call
     assert "--agent.run-name t2" in call
     assert "--agent.seed 3" in call
+
+
+def test_train_sh_default_starts_own_tmux_session(fake_uv, tmp_path):
+    env, _ = fake_uv
+    tmux_calls = tmp_path / "tmux_calls.txt"
+    stub = tmp_path / "bin" / "tmux"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> {tmux_calls}\n'
+        '[[ "$3" == has-session ]] && exit 1; exit 0\n'
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    env = {**env, "TMUX": "/tmp/user-session,1,0"}
+    result = run_train(env, "Mjlab-Piplus-Aaa", "--name", "t3")
+    assert result.returncode == 0, result.stderr
+    calls = tmux_calls.read_text()
+    # Own server socket, so the run does not live in the tmux of the user.
+    assert all(line.startswith("-L mjlab ") for line in calls.splitlines())
+    assert "new-session -d -s train-t3" in calls
+    assert "run train Mjlab-Piplus-Aaa" in calls
