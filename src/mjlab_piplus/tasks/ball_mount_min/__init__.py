@@ -3,6 +3,7 @@ from functools import partial
 from mjlab.tasks.registry import register_mjlab_task
 
 from .piplus_ball_mount_actfit_cfg import piplus_ball_mount_actfit_env_cfg
+from .piplus_ball_mount_camera_cfg import piplus_ball_mount_camera_env_cfg
 from .piplus_ball_mount_comcenter_cfg import piplus_ball_mount_comcenter_env_cfg
 from .piplus_ball_mount_contact_cfg import piplus_ball_mount_contact_env_cfg
 from .piplus_ball_mount_curriculum_cfg import (
@@ -86,6 +87,7 @@ for suffix, flags in VARIANTS.items():
 # -RobotFit: DC-motor torque-speed curve on the legs, stack arm geometry (docs/mount_robot_fit).
 # -KinLatch: on-ball latch on the gap between the soles, which the robot has (docs/mount_kin_latch).
 # -Contact: ball contact of the Bit-Bots simulation, ramped in (docs/mount_ball_contact).
+# -Camera: ball input before the latch from a camera pipeline model (docs/ball_perception).
 _CURRICULUM = piplus_ball_mount_curriculum_env_cfg
 _FULL_THIGH = dict(straight=False)
 _FULL_THIGH_RAMP = dict(_FULL_THIGH, ramp=True)
@@ -116,6 +118,7 @@ CURRICULUM_VARIANTS = {
     _COMCENTER_SUFFIX + "-RobotFit": (piplus_ball_mount_robotfit_env_cfg, {}, MAX_ACTION_STD),
     _ROBOTFIT_SUFFIX + "-KinLatch": (piplus_ball_mount_kinlatch_env_cfg, {}, MAX_ACTION_STD),
     _KINLATCH_SUFFIX + "-Contact": (piplus_ball_mount_contact_env_cfg, {}, MAX_ACTION_STD),
+    _KINLATCH_SUFFIX + "-Contact-Camera": (piplus_ball_mount_camera_env_cfg, {}, MAX_ACTION_STD),
 }
 
 for suffix, (factory, flags, max_std) in CURRICULUM_VARIANTS.items():
