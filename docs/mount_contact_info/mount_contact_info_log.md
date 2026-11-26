@@ -166,3 +166,113 @@ Reading:
 ```
 bash scripts/train.sh Mjlab-Piplus-Mount-Rebase-Critic-History --name ci4-sim-contact --num-envs 4096 --env.scene.env-spacing 1.0 --agent.resume True --agent.load-run 2026-11-24_09-36-21_ci3-damp20 --agent.load-checkpoint model_58100.pt --env.curriculum.stage.params.start_stage 8 --env.curriculum.com-gate.params.start-level 5 --env.curriculum.com-gate.params.skip-ramp True --env.curriculum.contact.params.start-level 10 --env.curriculum.contact.params.gate-from-stage 9 --env.curriculum.contact.params.damping-lo 20 --env.curriculum.contact.params.damping-hi 20 --env.curriculum.contact.params.sliding 0.4 --env.rewards.early-end.weight -50 --agent.max-iterations 6000 --agent.seed 42
 ```
+
+
+## Contact sweep after `ci4` (Nov 26 2026)
+
+No training run. Question: which part of the contact of the simulation stops `ci3` and `ci4`: the foot-ball contact or the ball-floor contact? The ball has contact priority, so in training and in the simulation the ball values act on both contacts. The sweep separates them.
+
+**Code.** `scripts/eval_policy.py` gets four flags:
+
+- `--ball-foot K B TORSIONAL ROLLING`: the same ball contact in every env (stiffness, damping of the direct solref, torsional and rolling friction). Replaces the env-var recipe of `eval_simcontact.py`.
+- `--ball-foot-mu MU`: the sliding friction of the ball geom in every env (event `ball_friction`).
+- `--ball-floor K B MU TORSIONAL ROLLING`: a separate ball-floor contact. An exclude removes the dynamic contact between the ball body and the terrain. An explicit contact pair (condim 6) replaces it. Explicit pairs ignore excludes. The ball geom values then act only on the robot.
+- `--slip-probe`: per step with a foot flat on the ball, until the episode ends: the tangential speed between foot and ball at the contact point (ball surface below the ankle roll link), the ratio min/mean of the foot-ball force over the physics steps of the control step, the skid speed of the ball at the floor, and the share of steps with the ball more than 2 mm off the floor. Printed for all, successful and failed envs.
+
+**Run.** Play config, 512 envs, seed 0, mount spawn, ball 0.11 m / 0.41 kg. Foot-ball contact fixed at the simulation (stiffness 5000, damping 20, torsional and rolling friction 0.01 m). Variables: foot-ball sliding friction 1.0, 0.6, 0.4; six ball-floor contacts:
+
+| Name | `--ball-floor` | Meaning |
+|---|---|---|
+| shared | (flag not set) | ball values on both contacts, as in the simulation; ball-floor sliding friction = foot-ball sliding friction |
+| sim | `5000 20 0.4 0.01 0.01` | the simulation values, separate pair |
+| damped | `5000 141 1.0 0.01 0.001` | damping ratio 1, sliding friction 1.0, rolling friction 0.001 m |
+| d141 | `5000 141 0.4 0.01 0.01` | sim, damping 141 (damping ratio 1) |
+| mu1 | `5000 20 1.0 0.01 0.01` | sim, sliding friction 1.0 |
+| roll001 | `5000 20 0.4 0.01 0.001` | sim, rolling friction 0.001 m |
+
+The sweep ran from a scratchpad copy of `eval_policy.py` with the same code behind environment variables. Two cells ran again with the tracked flags (`ci3`, foot-ball sliding friction 0.4): sim 1% (sweep 1%), damped 28% (sweep 32%). The difference is in the spread of repeated GPU runs (standard error about 2 points at 512 envs).
+
+```
+for ck in 2026-11-24_09-36-21_ci3-damp20/model_58100.pt 2026-11-24_12-23-56_ci4-sim-contact/model_64099.pt; do
+  for mu in 1.0 0.6 0.4; do
+    for bf in "" "--ball-floor 5000 20 0.4 0.01 0.01" "--ball-floor 5000 141 1.0 0.01 0.001" "--ball-floor 5000 141 0.4 0.01 0.01" "--ball-floor 5000 20 1.0 0.01 0.01" "--ball-floor 5000 20 0.4 0.01 0.001"; do
+      uv run python scripts/eval_policy.py --task Mjlab-Piplus-Mount-Rebase-Critic-History --num-envs 512 --seed 0 --checkpoint logs/rsl_rl/piplus_mount_rebase_critic_history/$ck --ball-radius 0.11 --ball-mass 0.41 --ball-foot 5000 20 0.01 0.01 --ball-foot-mu $mu $bf --slip-probe
+    done
+  done
+done
+```
+
+**Outcome.** Success (%), columns: foot-ball sliding friction.
+
+| Ball-floor | `ci3` 1.0 | `ci3` 0.6 | `ci3` 0.4 | `ci4` 1.0 | `ci4` 0.6 | `ci4` 0.4 |
+|---|---|---|---|---|---|---|
+| shared | 82 | 46 | 1 | 40 | 18 | 1 |
+| sim | 67 | 17 | 1 | 33 | 11 | 1 |
+| damped | 77 | 51 | 32 | 26 | 16 | 14 |
+| d141 | 87 | 52 | 17 | 59 | 34 | 11 |
+| mu1 | 82 | 49 | 9 | 39 | 21 | 9 |
+| roll001 | 62 | 20 | 1 | 19 | 6 | 2 |
+
+Slip probe of `ci3` (all envs, foot-ball sliding friction 1.0 / 0.6 / 0.4):
+
+| Ball-floor | force min/mean < 0.3 | ball skid (m/s) | ball off the floor |
+|---|---|---|---|
+| sim | 51% / 63% / 70% | 0.056 / 0.072 / 0.086 | 0.0% / 0.2% / 0.3% |
+| damped | 32% / 47% / 55% | 0.010 / 0.011 / 0.012 | 0.0% / 0.0% / 0.0% |
+| d141 | 34% / 49% / 58% | 0.022 / 0.024 / 0.027 | 0.0% / 0.0% / 0.0% |
+
+The foot-ball tangential speed of `ci3` is 0.31 to 0.50 m/s (all envs) in the 18 cells, 0.36 m/s in successful and 0.47 m/s in failed envs (`ci3`, 1.0, shared). The policy moves the ball during the stance (32-env check: ball speed about 0.25 m/s, angular speed about 3 rad/s). Use the value only to compare cells.
+
+**Separate checks (plain MuJoCo, scratchpad scripts, full text below).**
+
+- Timestep. A ball (0.11 m, 0.41 kg, ball values of the simulation) falls 0.5 m onto the floor. Rebound 21.6 cm at 0.002 s (the simulation) and 21.2 cm at 0.005 s (training): coefficient of restitution 0.66 and 0.65. With damping 141: no rebound at both timesteps. The training timestep reproduces the bounce of the simulation.
+- Creep. A 6 kg box (sole 10 cm x 6 cm) stands on a plane tilted 10°. tan(10°) = 0.18 is below the sliding friction, so a rigid contact holds the box. Mean speed from 1 s to 3 s (plane priority, direct solref):
+
+| Stiffness | Damping | Damping ratio | condim 3, μ 0.4 | condim 3, μ 1.0 | condim 6, μ 0.4 | condim 6, μ 1.0 |
+|---|---|---|---|---|---|---|
+| 5000 | 141 | 1.0 | 0.4 mm/s | 0.6 mm/s | 0.6 mm/s | 0.6 mm/s |
+| 5000 | 40 | 0.28 | 5.5 mm/s | 2.9 mm/s | 13.9 mm/s | 6.5 mm/s |
+| 5000 | 20 | 0.14 | 14.7 mm/s | 5.7 mm/s | 14.3 mm/s | 13.2 mm/s |
+| 2500 | 20 | 0.20 | 8.9 mm/s | 4.7 mm/s | 10.6 mm/s | 10.1 mm/s |
+| 10000 | 20 | 0.10 | 42.1 mm/s | 8.2 mm/s | 19.9 mm/s | 26.3 mm/s |
+
+```python
+# drop test
+import mujoco, numpy as np
+X='''<mujoco><option timestep="{dt}"/><worldbody><geom type="plane" size="5 5 .1" friction="1 .005 .0001"/>
+<body pos="0 0 {h}"><freejoint/><geom type="sphere" size="0.11" mass="0.41" priority="2" condim="6"
+ friction="0.4 0.01 0.01" solref="-{k} -{b}"/></body></worldbody></mujoco>'''
+for k,b in [(5000,20),(5000,141)]:
+  for dt in (0.002,0.005):
+    m=mujoco.MjModel.from_xml_string(X.format(dt=dt,h=0.11+0.5,k=k,b=b)); d=mujoco.MjData(m)
+    z=[]
+    while d.time<2.5: mujoco.mj_step(m,d); z.append(d.qpos[2]-0.11)
+    z=np.array(z); i=np.argmin(z[:int(1.0/dt)])  # first impact
+    reb=z[i:i+int(0.8/dt)].max()
+    print(f"k{k} b{b} dt{dt}: rebound {reb*100:.1f} cm of 50 -> e={np.sqrt(max(reb,0)/0.5):.2f}")
+
+# creep test
+X='''<mujoco><option timestep="{dt}"/><worldbody>
+<geom type="plane" size="5 5 .1" euler="0 10 0" priority="2" condim="{cd}" friction="{mu} 0.01 0.01" solref="-{k} -{b}"/>
+<body pos="0 0 0.05" euler="0 10 0"><freejoint/><geom type="box" size="0.05 0.03 0.01" mass="6"/></body>
+</worldbody></mujoco>'''
+for cd in (3, 6):
+  for mu in (0.4, 1.0):
+    for k, b in [(5000, 20), (5000, 40), (5000, 141), (2500, 20), (10000, 20)]:
+      m = mujoco.MjModel.from_xml_string(X.format(dt=0.005, mu=mu, k=k, b=b, cd=cd)); d = mujoco.MjData(m)
+      while d.time < 1.0: mujoco.mj_step(m, d)
+      x0 = d.qpos[:3].copy(); t0 = d.time
+      while d.time < 3.0: mujoco.mj_step(m, d)
+      print(cd, mu, k, b, np.linalg.norm(d.qpos[:3] - x0) / (d.time - t0))
+```
+
+Reading:
+
+- The foot-ball sliding friction is the main cause. With the sim ball-floor contact, `ci3` falls from 67% (1.0) to 17% (0.6) to 1% (0.4).
+- The ball-floor contact is the second cause. At foot-ball sliding friction 0.4, the damped ball-floor contact lifts `ci3` from 1% to 32%. Damping alone gives 17%, sliding friction 1.0 alone gives 9%, rolling friction 0.001 m alone gives 1%. Rolling friction is not a cause.
+- The ball does not hop (off the floor in at most 0.3% of the steps). At damping 20 it skids on the floor at 0.06 to 0.09 m/s; with damping 141 at 0.02 to 0.03 m/s.
+- The foot-ball force falls below 0.3 of its mean within a control step more often as the sliding friction drops (`ci3`, sim: 51%, 63%, 70%). The values of successful and failed envs are close, so this measure alone does not separate them.
+- Damping 20 lets a contact creep below the friction limit: about 25 times the creep at damping 141, at both sliding friction values. The damping of the direct solref also acts on the friction rows. This is a property of the contact of the simulation, not of the bounce alone.
+- `ci4` is below `ci3` in 14 of 18 cells, equal in 3, above in 1 (roll001 at 0.4: 2% against 1%). At its own training contact both reach 1%. The training at sliding friction 0.4 lost skill and gained none.
+- The sweep cannot rank the foot-ball damping: `ci3` trained only at damping 20. At foot-ball damping 141 and sliding friction 1.0 (shared), `ci3` reaches 0% (32 envs, scratchpad check).
+- Order for a curriculum on the contact, from this sweep: foot-ball sliding friction (1.0, 0.6, 0.4), then ball-floor damping (141 to 20), then ball-floor sliding friction (1.0 to 0.4). Start point: `ci3` reaches 77% at foot-ball sliding friction 1.0 with the damped ball-floor contact.

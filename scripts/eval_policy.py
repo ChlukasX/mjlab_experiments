@@ -187,6 +187,38 @@ parser.add_argument(
     help="the feet (ankle pitch and roll links) pass through the floor: a probe of the stance "
     "without floor taps; use with --mount-fraction 0 (a mount needs the floor)",
 )
+parser.add_argument(
+    "--ball-foot",
+    type=float,
+    nargs=4,
+    default=None,
+    metavar=("K", "B", "TORSIONAL", "ROLLING"),
+    help="Contact tasks: the same ball contact in every env (stiffness, damping of the direct "
+    "solref, torsional and rolling friction in m); the simulation is 5000 20 0.01 0.01",
+)
+parser.add_argument(
+    "--ball-foot-mu",
+    type=float,
+    default=None,
+    help="sliding friction of the ball geom in every env (event ball_friction)",
+)
+parser.add_argument(
+    "--ball-floor",
+    type=float,
+    nargs=5,
+    default=None,
+    metavar=("K", "B", "MU", "TORSIONAL", "ROLLING"),
+    help="separate ball-floor contact (condim 6, direct solref): the dynamic ball-floor contact is "
+    "excluded and an explicit contact pair replaces it; the ball geom values then act only on "
+    "the robot",
+)
+parser.add_argument(
+    "--slip-probe",
+    action="store_true",
+    help="per step with a foot flat on the ball: foot-ball tangential speed at the contact point, "
+    "dips of the foot-ball force within the control step, ball skid speed at the floor, ball "
+    "off the floor; printed for all, successful and failed envs",
+)
 args = parser.parse_args()
 
 dev = "cuda:0"
@@ -212,6 +244,17 @@ if args.ball_obs_freeze is not None:
         )
 
     term.func = frozen_ball_pos
+if args.ball_foot is not None:
+    from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_contact_cfg import contact_ramp
+
+    def fixed_ball_contact(env, env_ids, ball_cfg, ramp_iters):
+        contact_ramp(env, env_ids, ball_cfg, 0)  # first call creates the per-env draw
+        env._contact_target[:] = torch.tensor(args.ball_foot, device=env.device)
+        return contact_ramp(env, env_ids, ball_cfg, 0)
+
+    cfg.curriculum["contact"].func = fixed_ball_contact
+if args.ball_foot_mu is not None:
+    cfg.events["ball_friction"].params["ranges"] = (args.ball_foot_mu, args.ball_foot_mu)
 if args.ball_obs_bias is not None:
     cfg.observations["actor"].terms["ball_pos"].params["bias"] = tuple(args.ball_obs_bias)
 if args.cone:
@@ -322,6 +365,26 @@ if args.no_foot_floor:
                 spec.add_exclude(bodyname1="terrain", bodyname2=f"robot/{side}_{link}")
 
     cfg.scene.spec_fn = no_foot_floor
+if args.ball_floor is not None:
+    # Explicit pairs ignore excludes, so the pair replaces the excluded dynamic contact.
+    k_bf, b_bf, mu_bf, tor_bf, rol_bf = args.ball_floor
+    prev_spec_fn = cfg.scene.spec_fn
+
+    def split_ball_floor(spec):
+        if prev_spec_fn is not None:
+            prev_spec_fn(spec)
+        floor = spec.body("terrain").geoms[0].name
+        ball_body = next(b for b in spec.bodies if any(g.name == "ball/ball_geom" for g in b.geoms))
+        spec.add_exclude(bodyname1="terrain", bodyname2=ball_body.name)
+        spec.add_pair(
+            geomname1="ball/ball_geom",
+            geomname2=floor,
+            condim=6,
+            friction=[mu_bf, mu_bf, tor_bf, rol_bf, rol_bf],
+            solref=[-k_bf, -b_bf],
+        )
+
+    cfg.scene.spec_fn = split_ball_floor
 # Strict test: the free foot must also not touch the ball in any physics step. The stance
 # reward without free_off_ball calls a foot free when it is not flat on the ball, which a foot
 # resting tilted on the ball passes (two-foot stance; see docs/mount_latency/mount_latency_log.md).
@@ -386,6 +449,12 @@ fs = dict.fromkeys(
 )
 fs_ball_prev = torch.zeros(u.num_envs, dtype=torch.bool, device=dev)
 fs_floor_prev = fs_ball_prev.clone()
+# Slip probe (--slip-probe): per-env sums over the steps with a foot flat on the ball.
+sw = {
+    key: torch.zeros(u.num_envs, device=dev)
+    for key in ("n", "slip", "slipfrac", "fdip", "dipfrac", "skid", "air")
+}
+z_hat = torch.tensor([0.0, 0.0, 1.0], device=dev)
 
 
 def heading(q):
@@ -461,6 +530,34 @@ for step in range(n_steps):
         probe["ball_yaw"] += u.scene["ball"].data.root_link_vel_w[:, 5]
         probe["tilt"] += torch.acos((-robot.data.projected_gravity_b[:, 2]).clamp(-1, 1)).rad2deg()
         saturated += (robot.data.actuator_force.abs() > 0.95 * force_max).float()
+    if args.slip_probe:
+        k = support_foot(u, foot_cfg, ball_cfg, None, True).any(dim=-1) & ~failed
+        fh = torch.stack(
+            [u.scene[n].data.force_history[:, 0].norm(dim=-1) for n in FOOT_BALL_SENSORS], dim=1
+        )  # [B, foot, physics step]
+        si = fh.mean(dim=-1).argmax(dim=-1)  # the foot that carries the ball contact
+        f = fh[ar, si]
+        dip = f.amin(dim=-1) / f.mean(dim=-1).clamp(min=1e-6)
+        bd = u.scene["ball"].data
+        c, vb, wb = bd.root_link_pos_w, bd.root_link_vel_w[:, :3], bd.root_link_vel_w[:, 3:]
+        fid = torch.tensor(foot_cfg.body_ids, device=dev)[si]
+        pf = robot.data.body_link_pose_w[ar, fid, :3]
+        vf = robot.data.body_link_vel_w[ar, fid]
+        nrm = torch.nn.functional.normalize(pf - c, dim=-1)
+        pc = c + radius[:, None] * nrm  # contact point: ball surface below the ankle roll link
+        rel = (vf[:, :3] + torch.cross(vf[:, 3:], pc - pf, dim=-1)) - (
+            vb + torch.cross(wb, pc - c, dim=-1)
+        )
+        slip = (rel - (rel * nrm).sum(-1, keepdim=True) * nrm).norm(dim=-1)
+        bottom = vb + torch.cross(wb, -radius[:, None] * z_hat.expand_as(vb), dim=-1)
+        kf = k.float()
+        sw["n"] += kf
+        sw["slip"] += slip * kf
+        sw["slipfrac"] += (slip > 0.05).float() * kf
+        sw["fdip"] += dip * kf
+        sw["dipfrac"] += (dip < 0.3).float() * kf
+        sw["skid"] += bottom[:, :2].norm(dim=-1) * kf
+        sw["air"] += ((c[:, 2] - radius) > 0.002).float() * kf
     if args.gait and step * u.step_dt > 3.0:
         on = ~failed & getattr(
             u, "_on_ball_latch", support_foot(u, foot_cfg, ball_cfg, None, True).any(dim=-1)
@@ -645,3 +742,13 @@ if args.gait:
         f"  training term (free_foot_contact) active on {fs['term'] / st:.1%} of the on-ball steps; any sole on the floor "
         f"{fs['any_floor'] / st:.1%}"
     )
+if args.slip_probe:
+    for lab, m in (("all", torch.ones_like(success)), ("success", success), ("failed", ~success)):
+        n = sw["n"][m].sum().clamp(min=1.0)
+        v = {key: (sw[key][m].sum() / n).item() for key in sw}
+        print(
+            f"slip probe {lab:<8} envs {int(m.sum())} steps {int(sw['n'][m].sum())}: "
+            f"slip {v['slip']:.3f} m/s, slip > 5 cm/s {v['slipfrac']:.1%}, "
+            f"force min/mean {v['fdip']:.2f}, min/mean < 0.3 {v['dipfrac']:.1%}, "
+            f"ball skid {v['skid']:.3f} m/s, ball off floor {v['air']:.1%}"
+        )
