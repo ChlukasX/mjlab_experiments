@@ -14,23 +14,31 @@ Flags:
   friction of the ball contact of each env), appended after `curriculum_stage`.
 - `actor_history`: history of the actor group in control steps (S8 gives 5; the family may use
   more, decision of Nov 21 2026).
+- `contact_curriculum` (docs/mount_contact_curriculum): a separate ball-floor contact (explicit
+  pair, the dynamic ball-floor contact excluded; play: the values of the simulation) and, in
+  training, the curriculum function `contact_levels` instead of `contact_gate`: the foot-ball
+  contact of the `ci3` recipe plus CONTACT_LEVELS (foot-ball sliding friction, ball-floor damping
+  and sliding friction) on a stance gate; each reset env draws its own level. Critic term
+  `ball_floor` after `ball_contact`.
 """
 
 from dataclasses import replace
 from functools import partial
 
+import mujoco
 import torch
 
 from mjlab.actuator.dc_actuator import DcMotorActuatorCfg
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
-from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.event_manager import EventTermCfg, requires_model_fields
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.rl import RslRlOnPolicyRunnerCfg
 
+from mjlab_piplus.common.events import all_envs
 from mjlab_piplus.common.football import BALL_SIZES
 from mjlab_piplus.common.rewards.stance import free_foot_contact
 from mjlab_piplus.naming import log_group
@@ -68,13 +76,22 @@ from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_contact_cfg import (
 from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_contact_cfg import (
     DAMPING_RANGE as CONTACT_DAMPING_RANGE,
 )
-from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_contactgate_cfg import contact_gate
+from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_contactgate_cfg import (
+    CONTACT_GATE_LEVELS,
+    GATE_DOWN_FACTOR,
+    GATE_HOLD_ITERS,
+    GATE_MIN_ITERS,
+    contact_gate,
+    gate_threshold,
+)
 from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_curriculum_cfg import (
     EARLY_ACTION_EXCESS,
     FINAL_STAGE,
     MAX_ACTION_STD,
+    MIN_ITERS,
     NO_LATCH,
     STANCE_BONUS_CAP_S,
+    STEPS_PER_ITER,
     THRESHOLD,
     _apply_rewards,
     curriculum_stage_obs,
@@ -116,6 +133,28 @@ from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mountmin_env_cfg import (
     support_foot_heading,
 )
 
+# -ContactCurr (docs/mount_contact_curriculum). Levels: foot-ball sliding friction, ball-floor
+# damping, ball-floor sliding friction. Order from the contact sweep after ci4: the foot-ball
+# friction first, then the ball-floor damping, then the ball-floor friction. The last level is
+# the simulation.
+CONTACT_LEVELS = (
+    (1.0, 141.0, 1.0),
+    (0.8, 141.0, 1.0),
+    (0.6, 141.0, 1.0),
+    (0.5, 141.0, 1.0),
+    (0.4, 141.0, 1.0),
+    (0.4, 80.0, 1.0),
+    (0.4, 40.0, 1.0),
+    (0.4, 20.0, 1.0),
+    (0.4, 20.0, 0.7),
+    (0.4, 20.0, 0.4),
+)
+BALL_FLOOR_PAIR = "ball_floor"
+# Ball-floor contact of the simulation: stiffness, damping, sliding, torsional, rolling friction.
+BALL_FLOOR_SIM = (5000.0, 20.0, 0.4, 0.01, 0.01)
+FOOT_BALL_DAMPING = 20.0  # the ci3 recipe: damping of the simulation in every env
+LEVEL_MIX = 0.25  # share of reset envs that draw a level below the gate level
+
 
 def ball_contact_obs(env, ball_cfg: SceneEntityCfg) -> torch.Tensor:
     """[B, 4] stiffness, damping (the negated direct solref), torsional and rolling friction
@@ -144,8 +183,132 @@ def startup_dr(func, joints: tuple[str, ...], ranges: tuple[float, float]) -> Ev
     )
 
 
+def ball_floor_spec(spec: mujoco.MjSpec) -> None:
+    """Scene spec: replace the dynamic ball-floor contact with the explicit pair BALL_FLOOR_PAIR
+    (condim 6, direct solref, the values of the simulation). Explicit pairs ignore excludes."""
+    floor = spec.body("terrain").geoms[0].name
+    ball_body = next(b for b in spec.bodies if any(g.name == "ball/ball_geom" for g in b.geoms))
+    spec.add_exclude(bodyname1="terrain", bodyname2=ball_body.name)
+    k, b, mu, torsional, rolling = BALL_FLOOR_SIM
+    spec.add_pair(
+        name=BALL_FLOOR_PAIR,
+        geomname1="ball/ball_geom",
+        geomname2=floor,
+        condim=6,
+        friction=[mu, mu, torsional, rolling, rolling],
+        solref=[-k, -b],
+    )
+
+
+@requires_model_fields("pair_solref", "pair_friction")
+def ball_floor_fields(env, env_ids: torch.Tensor | None) -> None:
+    """Startup: no change; it makes the pair fields per env, which `contact_levels` writes."""
+
+
+def ball_floor_obs(env, ball_cfg: SceneEntityCfg) -> torch.Tensor:
+    """[B, 3] foot-ball sliding friction, ball-floor damping (the negated direct solref) and
+    ball-floor sliding friction of each env (critic only)."""
+    ball = env.scene[ball_cfg.name]
+    g = ball.indexing.geom_ids[ball.geom_names.index("ball_geom")]
+    p = env.sim.mj_model.pair(BALL_FLOOR_PAIR).id
+    model = env.sim.model
+    n = env.num_envs
+    return torch.stack(
+        [
+            model.geom_friction[:, g, 0].expand(n),
+            -model.pair_solref[:, p, 1].expand(n),
+            model.pair_friction[:, p, 0].expand(n),
+        ],
+        dim=-1,
+    )
+
+
+def next_curriculum_level(
+    level: int, level_iters: float, stage_iters: float, share: float, threshold: float
+) -> int:
+    """Gate level of CONTACT_LEVELS after this step: the rules of `next_contact_level`
+    (`-CGate`) with the threshold `threshold`."""
+    if level < len(CONTACT_LEVELS) - 1 and level_iters >= GATE_MIN_ITERS and share >= threshold:
+        return level + 1
+    if (
+        level > 0
+        and level_iters >= GATE_HOLD_ITERS
+        and stage_iters >= MIN_ITERS
+        and share < GATE_DOWN_FACTOR * threshold
+    ):
+        return level - 1
+    return level
+
+
+def contact_levels(
+    env,
+    env_ids: torch.Tensor | None,
+    ball_cfg: SceneEntityCfg,
+    start_level: int = 0,
+    mix: float = LEVEL_MIX,
+    advance_share: float = 0.0,
+) -> dict[str, torch.Tensor]:
+    """Set the contacts of the reset envs. Foot-ball: `contact_gate` at its last level, held,
+    damping FOOT_BALL_DAMPING (the `ci3` recipe). On top, CONTACT_LEVELS: a share `mix` of the
+    reset envs draws a level below the gate level (uniform), the others take the gate level. The
+    gate level goes up when the running stance share of `stage_curriculum` reaches
+    `advance_share` (0: the threshold of the stage) and down below GATE_DOWN_FACTOR of it.
+    `start_level`: the first gate level, for a resume."""
+    contact_gate(
+        env,
+        env_ids,
+        ball_cfg,
+        start_level=len(CONTACT_GATE_LEVELS) - 1,
+        gate_from_stage=FINAL_STAGE + 1,
+        damping_lo=FOOT_BALL_DAMPING,
+        damping_hi=FOOT_BALL_DAMPING,
+    )
+    ball = env.scene[ball_cfg.name]
+    g = ball.indexing.geom_ids[ball.geom_names.index("ball_geom")]
+    p = env.sim.mj_model.pair(BALL_FLOOR_PAIR).id
+    model = env.sim.model
+    dev = env.device
+    if not hasattr(env, "_ccur_level"):
+        env._ccur_level, env._ccur_t0 = start_level, None
+        env._ccur_env_level = torch.full((env.num_envs,), start_level, device=dev)
+        env._ccur_table = torch.tensor(CONTACT_LEVELS, device=dev)
+    now = env.common_step_counter
+    if env._ccur_t0 is None and now > 0:
+        env._ccur_t0 = now
+    t0 = now if env._ccur_t0 is None else env._ccur_t0
+    stage_t0 = getattr(env, "_cur_t0", None)
+    stage = getattr(env, "_cur_stage", 0)
+    level = next_curriculum_level(
+        env._ccur_level,
+        (now - t0) / STEPS_PER_ITER,
+        0.0 if stage_t0 is None else (now - stage_t0) / STEPS_PER_ITER,
+        getattr(env, "_cur_share", 0.0),
+        advance_share if advance_share > 0 else gate_threshold(stage),
+    )
+    if level != env._ccur_level:
+        env._ccur_level, env._ccur_t0 = level, now
+    ids = all_envs(env, env_ids)
+    lv = torch.full((len(ids),), level, device=dev)
+    if level > 0:
+        below = torch.rand(len(ids), device=dev) < mix
+        lv[below] = torch.randint(0, level, (int(below.sum()),), device=dev)
+    env._ccur_env_level[ids] = lv
+    mu_fb, b_bf, mu_bf = env._ccur_table[lv].unbind(-1)
+    model.geom_friction[ids, g, 0] = mu_fb
+    model.pair_solref[ids, p, 1] = -b_bf
+    model.pair_friction[ids, p, 0] = mu_bf
+    model.pair_friction[ids, p, 1] = mu_bf
+    return {
+        "contact_level": torch.tensor(float(level)),
+        "contact_level_mean": env._ccur_env_level.float().mean(),
+    }
+
+
 def piplus_mount_env_cfg(
-    play: bool = False, contact_critic: bool = False, actor_history: int = 5
+    play: bool = False,
+    contact_critic: bool = False,
+    actor_history: int = 5,
+    contact_curriculum: bool = False,
 ) -> ManagerBasedRlEnvCfg:
     """Mount task with everything of `-CGate`; flags in the module docstring."""
     feet = SceneEntityCfg("robot", body_names=_FEET)
@@ -316,6 +479,18 @@ def piplus_mount_env_cfg(
             func=ball_contact_obs, params={"ball_cfg": ball}
         )
     cfg.observations["actor"].history_length = actor_history
+    if contact_curriculum:
+        assert cfg.scene.spec_fn is None
+        cfg.scene.spec_fn = ball_floor_spec
+        if not play:
+            cfg.events["ball_floor_fields"] = EventTermCfg(func=ball_floor_fields, mode="startup")
+            cfg.curriculum["contact"] = CurriculumTermCfg(
+                func=contact_levels,
+                params={"ball_cfg": ball, "start_level": 0, "mix": LEVEL_MIX, "advance_share": 0.0},
+            )
+        cfg.observations["critic"].terms["ball_floor"] = ObservationTermCfg(
+            func=ball_floor_obs, params={"ball_cfg": ball}
+        )
     return cfg
 
 

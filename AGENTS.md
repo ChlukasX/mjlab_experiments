@@ -73,7 +73,7 @@ Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone. The
 
 ## Registered Tasks
 
-One task ID per row (64 tasks). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
+One task ID per row (65 tasks). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
 
 | Task ID | Description |
 |---|---|
@@ -141,6 +141,7 @@ One task ID per row (64 tasks). The index in `docs/README.md` maps each experime
 | `Mjlab-Piplus-Mount-Rebase` | New family, branched off the chain: the `-CGate` config in one flat factory (`piplus_mount_env_cfg`), from the `MountMin` factory. Equal to `-CGate` except the log group |
 | `Mjlab-Piplus-Mount-Rebase-Critic` | Adds `Critic` |
 | `Mjlab-Piplus-Mount-Rebase-Critic-History` | Adds `History` |
+| `Mjlab-Piplus-Mount-Rebase-ContactCurr` | Adds `ContactCurr` to `-Critic-History` |
 
 Flag legend:
 
@@ -176,6 +177,7 @@ Flag legend:
 - `CGate`: training replaces the fixed ramp of the curriculum term `contact` with a stance gate (`contact_gate`). Stiffness and torsional friction take the drawn values of `Contact` from the first step. Damping and rolling friction move from the trained contact to the draw in 11 levels (0, 0.1, ..., 1.0). A level goes up after at least 200 iterations at the level when the running stance share of `stage_curriculum` reaches the advance threshold of the stage (stage 8: 0.4). It goes down when the share falls below 0.75 of the threshold. Play config, observations, rewards, robot model, and network are the same as in `Camera`.
 - `Critic` (`Mount-Rebase` family): critic term `ball_contact` (stiffness, damping, torsional and rolling friction of the ball contact of each env), appended after `curriculum_stage`: critic input 88 to 92. The actor, the rewards, and the play config are the same as in `Mount-Rebase`.
 - `History` (`Mount-Rebase` family): actor history 15 control steps instead of 5 (actor input 345 to 1035). Exception to S8, decision of the user (Nov 21 2026, docs/mount_contact_info).
+- `ContactCurr` (`Mount-Rebase` family): the ball-floor contact is a separate explicit contact pair (`ball_floor`, the values of the simulation: stiffness 5000, damping 20, sliding friction 0.4, torsional and rolling friction 0.01 m). Training: curriculum function `contact_levels` instead of `contact_gate`. The foot-ball contact is the `ci3` recipe (drawn stiffness, torsional and rolling friction, damping 20). On top, 10 levels of foot-ball sliding friction (1.0 to 0.4), then ball-floor damping (141 to 20), then ball-floor sliding friction (1.0 to 0.4), on a stance gate with the rules of `CGate` (threshold `advance_share`, 0: the threshold of the stage). A share `mix` (0.25) of the reset envs draws a level below the gate level. Critic term `ball_floor` (foot-ball sliding friction, ball-floor damping and sliding friction) after `ball_contact`: critic input 92 to 95. The actor is the actor of `-Critic-History`.
 
 ## Architecture
 
@@ -205,7 +207,7 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `src/mjlab_piplus/tasks/ball/`, `ball_arms/`, `ball_small/` | Balance on a ball: large ball, large ball with arms, football (`ball_small` is the base of the later ball families) |
 | `src/mjlab_piplus/tasks/ball_mount/` | `piplus_ball_mount_env_cfg.py`: Mount and Balance-Size1 tasks and the shared reward and observation functions. `piplus_ball_mountbalance_env_cfg.py`: one policy for mount and balance. `events.py`: reset and randomization events, viewer spawn-mode dropdown |
 | `src/mjlab_piplus/tasks/ball_mount_curriculum/` | `MountCurr` tasks: ball lock and potential-based reward |
-| `src/mjlab_piplus/tasks/ball_mount_min/` | `piplus_ball_mountmin_env_cfg.py`: the `MountMin` family with its feature flags. `piplus_ball_mount_curriculum_cfg.py`: the staged curriculum. `piplus_ball_mount_selfcontact_cfg.py`: the `LegGap` task (leg-to-leg distance penalty). `piplus_ball_mount_imunoise_cfg.py`: the `ImuNoise` task (lower IMU noise on the `LegGap` task). `piplus_ball_mount_taplimit_cfg.py`: the `TapLimit` task (tap-budget termination on the `LegGap` task). `piplus_ball_mount_actfit_cfg.py`: the `ActFit` task (fitted actuator dynamics and latency on the `LegGap` task). `piplus_ball_mount_comcenter_cfg.py`: the `ComCenter` task (CoM rewards and stance gate on the `ActFit` task). `piplus_ball_mount_robotfit_cfg.py`: the `RobotFit` task (DC-motor leg actuators and stack arm geometry on the `ComCenter` task). `piplus_ball_mount_kinlatch_cfg.py`: the `KinLatch` task (on-ball latch on the sole gap, on the `RobotFit` task). `piplus_ball_mount_contact_cfg.py`: the `Contact` task (ball contact of the Bit-Bots simulation, on the `KinLatch` task). `piplus_ball_mount_camera_cfg.py`: the `Camera` task (camera pipeline model for the ball input, on the `Contact` task). `piplus_ball_mount_contactgate_cfg.py`: the `CGate` task (damping and rolling friction of the ball contact on a stance gate, on the `Camera` task). `piplus_mount_cfg.py`: the `Mount-Rebase` family (the `CGate` config in one flat factory, flags `contact_critic` and `actor_history`). `__init__.py`: the variant tables (`VARIANTS` for `MountMin`, `CURRICULUM_VARIANTS` for the curriculum, `REBASE_VARIANTS` for `Mount-Rebase`) |
+| `src/mjlab_piplus/tasks/ball_mount_min/` | `piplus_ball_mountmin_env_cfg.py`: the `MountMin` family with its feature flags. `piplus_ball_mount_curriculum_cfg.py`: the staged curriculum. `piplus_ball_mount_selfcontact_cfg.py`: the `LegGap` task (leg-to-leg distance penalty). `piplus_ball_mount_imunoise_cfg.py`: the `ImuNoise` task (lower IMU noise on the `LegGap` task). `piplus_ball_mount_taplimit_cfg.py`: the `TapLimit` task (tap-budget termination on the `LegGap` task). `piplus_ball_mount_actfit_cfg.py`: the `ActFit` task (fitted actuator dynamics and latency on the `LegGap` task). `piplus_ball_mount_comcenter_cfg.py`: the `ComCenter` task (CoM rewards and stance gate on the `ActFit` task). `piplus_ball_mount_robotfit_cfg.py`: the `RobotFit` task (DC-motor leg actuators and stack arm geometry on the `ComCenter` task). `piplus_ball_mount_kinlatch_cfg.py`: the `KinLatch` task (on-ball latch on the sole gap, on the `RobotFit` task). `piplus_ball_mount_contact_cfg.py`: the `Contact` task (ball contact of the Bit-Bots simulation, on the `KinLatch` task). `piplus_ball_mount_camera_cfg.py`: the `Camera` task (camera pipeline model for the ball input, on the `Contact` task). `piplus_ball_mount_contactgate_cfg.py`: the `CGate` task (damping and rolling friction of the ball contact on a stance gate, on the `Camera` task). `piplus_mount_cfg.py`: the `Mount-Rebase` family (the `CGate` config in one flat factory, flags `contact_critic`, `actor_history` and `contact_curriculum`). `__init__.py`: the variant tables (`VARIANTS` for `MountMin`, `CURRICULUM_VARIANTS` for the curriculum, `REBASE_VARIANTS` for `Mount-Rebase`) |
 | `src/mjlab_piplus/tasks/ball_balance_from_mount/` | Balance from recorded hand-off states |
 | `scripts/train.sh` | Launch training with wandb: task menu from the live registry, `--name` (required), `--fg`, `--cpu`. Each run starts detached in its own tmux session `train-<name>` on the tmux server `-L mjlab` |
 | `scripts/eval_policy.py` | Evaluate a checkpoint by ball size and spawn mode. Flags `--probe`, `--audit`, `--gait` and others. `scripts/eval_mountbalance.py` is a shim that runs it (run logs and docs cite the old name) |
@@ -239,7 +241,7 @@ Task modules import from each other. `ball_mount` imports `ball_small`. `ball_mo
 
 **Platform task:** the details (geometry, motion, rewards, events, sim sizes) are in [docs/platform/platform.md](docs/platform/platform.md).
 
-**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 64 tasks.
+**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 65 tasks.
 
 ## Documentation standard
 

@@ -117,3 +117,99 @@ def test_padded_actor_history_keeps_the_actions(tmp_path: Path) -> None:
     x_c = torch.randn(4, c_old, generator=g)
     x_c_new = torch.cat([x_c, torch.randn(4, 5, generator=g)], dim=-1)
     torch.testing.assert_close(first_layer(nc, x_c_new), first_layer(critic, x_c))
+
+
+CONTACT_CURR = REBASE + "-ContactCurr"
+
+
+@pytest.mark.parametrize("play", [False, True])
+def test_contact_curr_flags(play: bool) -> None:
+    from mjlab.tasks.registry import load_env_cfg
+
+    import mjlab_piplus.tasks  # noqa: F401
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    hist = load_env_cfg(REBASE + "-Critic-History", play=play)
+    cur = load_env_cfg(CONTACT_CURR, play=play)
+    assert list(cur.observations["critic"].terms) == [
+        *hist.observations["critic"].terms,
+        "ball_floor",
+    ]
+    assert list(cur.observations["actor"].terms) == list(hist.observations["actor"].terms)
+    assert cur.observations["actor"].history_length == 15
+    assert list(cur.rewards) == list(hist.rewards)
+    assert cur.scene.spec_fn is pm.ball_floor_spec
+    func = cur.curriculum["contact"].func
+    assert func is (hist.curriculum["contact"].func if play else pm.contact_levels)
+    assert ("ball_floor_fields" in cur.events) is not play
+
+
+def _ball_floor_model():
+    import mujoco
+
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    spec = mujoco.MjSpec()
+    spec.worldbody.add_body(name="terrain").add_geom(
+        name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[1, 1, 0.1]
+    )
+    ball = spec.worldbody.add_body(name="ball/ball", pos=[0, 0, 0.12])
+    ball.add_freejoint()
+    ball.add_geom(name="ball/ball_geom", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.11, 0, 0])
+    pm.ball_floor_spec(spec)
+    return spec.compile()
+
+
+def test_ball_floor_pair_holds_the_simulation_contact() -> None:
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    m = _ball_floor_model()
+    assert m.nexclude == 1 and m.npair == 1
+    k, b, mu, torsional, rolling = pm.BALL_FLOOR_SIM
+    assert list(m.pair_solref[0]) == [-k, -b]
+    assert list(m.pair_friction[0]) == pytest.approx([mu, mu, torsional, rolling, rolling])
+    assert pm.CONTACT_LEVELS[-1] == (0.4, b, mu)  # the last level is the simulation
+
+
+def test_contact_levels_gate_and_mix() -> None:
+    from types import SimpleNamespace
+
+    import torch
+
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    nxt, t, top = pm.next_curriculum_level, 0.4, len(pm.CONTACT_LEVELS) - 1
+    long = 10_000.0
+    assert nxt(0, long, long, t, t) == 1
+    assert nxt(0, pm.GATE_MIN_ITERS - 1, long, t, t) == 0
+    assert nxt(top, long, long, 1.0, t) == top
+    assert nxt(5, long, long, 0.5 * t, t) == 4
+
+    n = 256
+    model = SimpleNamespace(
+        geom_solref=torch.tensor([[0.02, 1.0]]).repeat(n, 1, 1),
+        geom_friction=torch.tensor([[0.6, 0.01, 0.001]]).repeat(n, 1, 1),
+        pair_solref=torch.tensor([[-5000.0, -20.0]]).repeat(n, 1, 1),
+        pair_friction=torch.tensor([[0.4, 0.4, 0.01, 0.01, 0.01]]).repeat(n, 1, 1),
+    )
+    ball = SimpleNamespace(indexing=SimpleNamespace(geom_ids=[0]), geom_names=["ball_geom"])
+    env = SimpleNamespace(
+        num_envs=n,
+        device="cpu",
+        sim=SimpleNamespace(model=model, mj_model=_ball_floor_model()),
+        scene={"ball": ball},
+        common_step_counter=0,
+        _cur_stage=8,
+        _cur_t0=0,
+        _cur_share=0.0,
+    )
+    out = pm.contact_levels(env, None, SimpleNamespace(name="ball"), start_level=6, mix=0.5)
+    assert float(out["contact_level"]) == 6
+    lv = env._ccur_env_level
+    assert set(lv.tolist()) <= set(range(7)) and (lv == 6).any() and (lv < 6).any()
+    table = torch.tensor(pm.CONTACT_LEVELS)[lv]
+    assert torch.allclose(model.geom_friction[:, 0, 0], table[:, 0])
+    assert torch.allclose(-model.pair_solref[:, 0, 1], table[:, 1])
+    assert torch.allclose(model.pair_friction[:, 0, 0], table[:, 2])
+    assert torch.allclose(model.pair_friction[:, 0, 1], table[:, 2])
+    assert torch.allclose(-model.geom_solref[:, 0, 1], torch.full((n,), pm.FOOT_BALL_DAMPING))
