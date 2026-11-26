@@ -145,6 +145,10 @@ REBASE_VARIANTS = {
     "-Critic-History": dict(contact_critic=True, actor_history=15),
     # docs/mount_contact_curriculum: adds ContactCurr to -Critic-History.
     "-ContactCurr": dict(contact_critic=True, actor_history=15, contact_curriculum=True),
+    # docs/mount_imu_accel: adds Accel to -ContactCurr.
+    "-ContactCurr-Accel": dict(
+        contact_critic=True, actor_history=15, contact_curriculum=True, imu_accel=True
+    ),
 }
 
 for suffix, flags in REBASE_VARIANTS.items():

@@ -20,6 +20,8 @@ Flags:
   contact of the `ci3` recipe plus CONTACT_LEVELS (foot-ball sliding friction, ball-floor damping
   and sliding friction) on a stance gate; each reset env draws its own level. Critic term
   `ball_floor` after `ball_contact`.
+- `imu_accel` (docs/mount_imu_accel): actor term `base_lin_acc` (accelerometer of the IMU,
+  mean over the control step, base frame, m/s², with gravity), appended after `ball_pos`.
 """
 
 from dataclasses import replace
@@ -37,6 +39,7 @@ from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.rl import RslRlOnPolicyRunnerCfg
+from mjlab.utils.lab_api.math import quat_apply_inverse
 
 from mjlab_piplus.common.events import all_envs
 from mjlab_piplus.common.football import BALL_SIZES
@@ -154,6 +157,9 @@ BALL_FLOOR_PAIR = "ball_floor"
 BALL_FLOOR_SIM = (5000.0, 20.0, 0.4, 0.01, 0.01)
 FOOT_BALL_DAMPING = 20.0  # the ci3 recipe: damping of the simulation in every env
 LEVEL_MIX = 0.25  # share of reset envs that draw a level below the gate level
+# -Accel (docs/mount_imu_accel). Uniform noise on the accelerometer, m/s².
+ACCEL_NOISE = 0.5
+GRAVITY = 9.81
 
 
 def ball_contact_obs(env, ball_cfg: SceneEntityCfg) -> torch.Tensor:
@@ -181,6 +187,22 @@ def startup_dr(func, joints: tuple[str, ...], ranges: tuple[float, float]) -> Ev
         mode="startup",
         params={"asset_cfg": SceneEntityCfg("robot", joint_names=joints), "ranges": ranges},
     )
+
+
+def base_lin_acc(env) -> torch.Tensor:
+    """[B,3] mean specific force of the IMU over the last control step, base frame, m/s²."""
+    # The IMU site is the base_link origin. The raw accelerometer at the last physics step carries
+    # the foot-ball contact chatter (peaks above 150 m/s²); the robot averages over the step.
+    if getattr(env, "_acc_step", None) != env.common_step_counter:
+        data = env.scene["robot"].data
+        v = data.root_link_lin_vel_w.clone()
+        prev = getattr(env, "_acc_v", v)
+        a = (v - prev) / env.step_dt
+        a[env.episode_length_buf == 0] = 0.0  # no previous step in the episode
+        a[:, 2] += GRAVITY
+        env._acc_val = quat_apply_inverse(data.root_link_quat_w, a)
+        env._acc_v, env._acc_step = v, env.common_step_counter
+    return env._acc_val
 
 
 def ball_floor_spec(spec: mujoco.MjSpec) -> None:
@@ -309,6 +331,7 @@ def piplus_mount_env_cfg(
     contact_critic: bool = False,
     actor_history: int = 5,
     contact_curriculum: bool = False,
+    imu_accel: bool = False,
 ) -> ManagerBasedRlEnvCfg:
     """Mount task with everything of `-CGate`; flags in the module docstring."""
     feet = SceneEntityCfg("robot", body_names=_FEET)
@@ -490,6 +513,14 @@ def piplus_mount_env_cfg(
             )
         cfg.observations["critic"].terms["ball_floor"] = ObservationTermCfg(
             func=ball_floor_obs, params={"ball_cfg": ball}
+        )
+    if imu_accel:
+        gyro = cfg.observations["actor"].terms["base_ang_vel"]
+        cfg.observations["actor"].terms["base_lin_acc"] = replace(
+            gyro,
+            func=base_lin_acc,
+            params={},
+            noise=replace(gyro.noise, n_min=-ACCEL_NOISE, n_max=ACCEL_NOISE),
         )
     return cfg
 

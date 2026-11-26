@@ -213,3 +213,79 @@ def test_contact_levels_gate_and_mix() -> None:
     assert torch.allclose(model.pair_friction[:, 0, 0], table[:, 2])
     assert torch.allclose(model.pair_friction[:, 0, 1], table[:, 2])
     assert torch.allclose(-model.geom_solref[:, 0, 1], torch.full((n,), pm.FOOT_BALL_DAMPING))
+
+
+ACCEL = CONTACT_CURR + "-Accel"
+
+
+@pytest.mark.parametrize("play", [False, True])
+def test_accel_flags(play: bool) -> None:
+    from mjlab.tasks.registry import load_env_cfg
+
+    import mjlab_piplus.tasks  # noqa: F401
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    cur = load_env_cfg(CONTACT_CURR, play=play)
+    acc = load_env_cfg(ACCEL, play=play)
+    actor = acc.observations["actor"].terms
+    assert list(actor) == [*cur.observations["actor"].terms, "base_lin_acc"]
+    assert actor["base_lin_acc"].func is pm.base_lin_acc
+    critic = (cur.observations["critic"].terms, acc.observations["critic"].terms)
+    assert list(critic[0]) == list(critic[1])
+    assert list(cur.rewards) == list(acc.rewards)
+
+
+def test_base_lin_acc_is_the_step_mean_with_gravity() -> None:
+    from types import SimpleNamespace
+
+    import torch
+
+    from mjlab_piplus.tasks.ball_mount_min.piplus_mount_cfg import base_lin_acc
+
+    data = SimpleNamespace(
+        root_link_lin_vel_w=torch.zeros(2, 3),
+        root_link_quat_w=torch.tensor([[1.0, 0, 0, 0], [0.7071068, 0, 0, 0.7071068]]),
+    )
+    env = SimpleNamespace(
+        scene={"robot": SimpleNamespace(data=data)},
+        step_dt=0.02,
+        common_step_counter=0,
+        episode_length_buf=torch.zeros(2, dtype=torch.long),
+    )
+    assert torch.allclose(base_lin_acc(env), torch.tensor([[0.0, 0, 9.81]] * 2))
+    data.root_link_lin_vel_w = torch.tensor([[0.02, 0, 0]] * 2)  # +1 m/s² along world x
+    env.common_step_counter, env.episode_length_buf = 1, torch.tensor([1, 1])
+    # env 1 is yawed by 90°: world x is base -y.
+    want = torch.tensor([[1.0, 0, 9.81], [0, -1.0, 9.81]])
+    assert torch.allclose(base_lin_acc(env), want, atol=1e-5)
+    assert torch.allclose(base_lin_acc(env), want, atol=1e-5)  # one value per control step
+
+
+def test_padded_actor_append_keeps_the_actions(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    import torch
+
+    g = torch.Generator().manual_seed(0)
+    rows, a_old = 8, 12
+    actor = {
+        "obs_normalizer._mean": torch.randn(1, a_old, generator=g),
+        "obs_normalizer._var": torch.ones(1, a_old),
+        "obs_normalizer._std": torch.ones(1, a_old),
+        "mlp.0.weight": torch.randn(rows, a_old, generator=g),
+    }
+    critic = {k: v[:, :5] if v.dim() == 2 else v for k, v in actor.items()}
+    opt = {"state": {0: {"exp_avg": torch.randn(rows, a_old, generator=g)}}, "param_groups": []}
+    src, dst = tmp_path / "src.pt", tmp_path / "dst.pt"
+    ck = {"actor_state_dict": actor, "critic_state_dict": critic, "optimizer_state_dict": opt}
+    torch.save(ck, src)
+    script = Path(__file__).parents[1] / "scripts" / "make_padded_init.py"
+    args = [str(src), str(dst), "5", "--actor-append", "2", "0,0,9.8", "6,4,8"]
+    subprocess.run([sys.executable, str(script), *args], check=True)
+    na = torch.load(dst, weights_only=False)["actor_state_dict"]
+    assert na["mlp.0.weight"].shape == (rows, a_old + 6)
+    assert torch.equal(na["mlp.0.weight"][:, :a_old], actor["mlp.0.weight"])
+    assert not na["mlp.0.weight"][:, a_old:].any()
+    assert torch.allclose(na["obs_normalizer._mean"][0, a_old:], torch.tensor([0, 0, 9.8] * 2))
+    assert torch.allclose(na["obs_normalizer._std"][0, a_old:], torch.tensor([6.0, 4, 8] * 2))

@@ -13,6 +13,14 @@ of the term, and zero Adam moments: the actor gives the same actions as before.
 
     uv run python scripts/make_padded_init.py <src.pt> <dst.pt> <new critic input dim> \
         --actor-history 5 15 --actor-term-dims 20,20,3,3,20,3
+
+With `--actor-append H MEAN STD` the actor gains one term of H history steps appended at the end
+(docs/mount_imu_accel). MEAN and STD are comma lists with one value per term dimension; they set
+the normalizer of the new columns, because the normalizer count of a long run is so large that it
+no longer moves. The new columns get zero weights and zero Adam moments.
+
+    uv run python scripts/make_padded_init.py <src.pt> <dst.pt> 95 \
+        --actor-append 15 0,0,9.8 1,1,1
 """
 
 import sys
@@ -25,7 +33,7 @@ ck = torch.load(src, map_location="cpu", weights_only=False)
 cs = ck["critic_state_dict"]
 n_old = cs["mlp.0.weight"].shape[1]
 k = n_new - n_old
-assert k > 0 or (k == 0 and "--actor-history" in opts), (n_old, n_new)
+assert k > 0 or (k == 0 and ("--actor-history" in opts or "--actor-append" in opts)), (n_old, n_new)
 
 
 def pad(t, value=0.0):
@@ -86,4 +94,27 @@ if "--actor-history" in opts:
         f"actor input {a_old} -> {act['mlp.0.weight'].shape[1]} (history {h_old} -> {h_new}); "
         f"padded actor layer, normalizer and {n_opt} optimizer moments"
     )
+
+if "--actor-append" in opts:
+    i = opts.index("--actor-append")
+    h = int(opts[i + 1])
+    mean, std = (torch.tensor([float(v) for v in opts[i + j].split(",")]) for j in (2, 3))
+    act = ck["actor_state_dict"]
+    rows, a_old = act["mlp.0.weight"].shape
+    n = h * len(mean)
+    tail = {
+        "mlp.0.weight": torch.zeros(rows, n),
+        "obs_normalizer._mean": mean.repeat(h)[None],
+        "obs_normalizer._var": (std**2).repeat(h)[None],
+        "obs_normalizer._std": std.repeat(h)[None],
+    }
+    for key, t in tail.items():
+        act[key] = torch.cat([act[key], t.to(act[key].dtype)], dim=-1)
+    n_opt = 0
+    for state in ck["optimizer_state_dict"]["state"].values():
+        for name, t in state.items():
+            if torch.is_tensor(t) and t.dim() == 2 and t.shape == (rows, a_old):
+                state[name] = torch.cat([t, torch.zeros(rows, n, dtype=t.dtype)], dim=-1)
+                n_opt += 1
+    print(f"actor input {a_old} -> {a_old + n}; appended term with {n_opt} optimizer moments")
 torch.save(ck, dst)
