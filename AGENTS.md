@@ -327,6 +327,7 @@ Hierarchical: Approach policy → `(vx, vy, ωz)` → frozen Locomotion policy; 
 - 4e. One policy for mount and stance. ([docs](docs/mount_single/mount_single.md))
 - 4f. One cold start through a staged curriculum. ([docs](docs/mount_curriculum/mount_curriculum.md))
 - 4g. A held stance without free-foot taps (`cc2-fall50`), then the robot model fit to the real robot (`rf1-robotfit`) and an on-ball latch the robot can compute; deploy policy `kl1-kinlatch` `model_38200`. ([docs](docs/mount_com_center/mount_com_center.md), [robot fit](docs/mount_robot_fit/mount_robot_fit.md), [latch](docs/mount_kin_latch/mount_kin_latch.md), [history of all mount experiments](docs/mount_lineage/mount_lineage.md))
+- 4h. Ball contact and camera pipeline of the Bit-Bots simulation in training. ([contact](docs/mount_ball_contact/mount_ball_contact.md), [camera](docs/ball_perception/ball_perception.md))
 - 5. Connect perception, approach, locomotion, and mount/balance in one chain. The task `Mjlab-Piplus-Ball-Chain` is dropped; the mount → balance chain is in the tag `two-policy-chain`. ([docs](docs/ball_chain/ball_chain.md))
 - 6. Final docs, task table, README.
 - 7. MLOps and deploy strategy: decide how a policy gets to the robot (export, versioned deploy files, robot node). ([docs](docs/deploy_mount/deploy_mount.md))
