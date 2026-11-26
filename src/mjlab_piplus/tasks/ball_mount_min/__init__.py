@@ -23,6 +23,7 @@ from .piplus_ball_mountmin_env_cfg import (
     piplus_ball_mountmin_env_cfg,
     piplus_ball_mountmin_ppo_runner_cfg,
 )
+from .piplus_mount_cfg import piplus_mount_env_cfg, piplus_mount_ppo_runner_cfg
 
 # Each variant adds to the one before it (see piplus_ball_mountmin_env_cfg for the flags).
 _BLIND = dict(bounded_actions=True, blind_on_ball=True)
@@ -134,4 +135,22 @@ for suffix, (factory, flags, max_std) in CURRICULUM_VARIANTS.items():
         rl_cfg=piplus_ball_mount_curriculum_ppo_runner_cfg(
             suffix.lower().replace("-", "_"), max_std=max_std
         ),
+    )
+
+# The Mount-Rebase family (docs/mount_contact_info): the -CGate task in one flat factory,
+# branched off the chain above. Task suffix after "Mjlab-Piplus-Mount-Rebase" -> flags.
+REBASE_VARIANTS = {
+    "": {},
+    "-Critic": dict(contact_critic=True),
+    "-Critic-History": dict(contact_critic=True, actor_history=15),
+}
+
+for suffix, flags in REBASE_VARIANTS.items():
+    task_id = f"Mjlab-Piplus-Mount-Rebase{suffix}"
+    env_cfg = partial(piplus_mount_env_cfg, **flags)
+    register_mjlab_task(
+        task_id=task_id,
+        env_cfg=env_cfg(),
+        play_env_cfg=env_cfg(play=True),
+        rl_cfg=piplus_mount_ppo_runner_cfg(task_id),
     )

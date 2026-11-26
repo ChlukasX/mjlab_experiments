@@ -1,0 +1,119 @@
+"""The Mount-Rebase family (docs/mount_contact_info).
+
+`Mjlab-Piplus-Mount-Rebase` must equal the -CGate task of the chain: same managers, terms,
+functions, parameters, entities and runner (except the log group). GPU-free.
+"""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+CGATE = (
+    "Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess-NoTap-LegGap-ActFit-ComCenter"
+    "-RobotFit-KinLatch-Contact-Camera-CGate"
+)
+REBASE = "Mjlab-Piplus-Mount-Rebase"
+
+
+def _check_tasks():
+    path = Path(__file__).parents[1] / "scripts" / "check_tasks.py"
+    spec = importlib.util.spec_from_file_location("check_tasks", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _cfgs(task: str):
+    from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
+
+    import mjlab_piplus.tasks  # noqa: F401  (registers the tasks)
+
+    return load_env_cfg(task), load_env_cfg(task, play=True), load_rl_cfg(task)
+
+
+def test_rebase_equals_cgate() -> None:
+    ct = _check_tasks()
+    a, b = _cfgs(CGATE), _cfgs(REBASE)
+    assert ct.norm(a[0]) == ct.norm(b[0]), "training config"
+    assert ct.norm(a[1]) == ct.norm(b[1]), "play config"
+    rl_a, rl_b = a[2], b[2]
+    assert rl_b.experiment_name == "piplus_mount_rebase"
+    rl_b.experiment_name = rl_a.experiment_name
+    assert ct.norm(rl_a) == ct.norm(rl_b), "runner config"
+    assert ct.task_key_order(CGATE) == ct.task_key_order(REBASE), "key order"
+
+
+@pytest.mark.parametrize("play", [False, True])
+def test_rebase_flags(play: bool) -> None:
+    from mjlab.tasks.registry import load_env_cfg
+
+    import mjlab_piplus.tasks  # noqa: F401
+
+    base = load_env_cfg(REBASE, play=play)
+    critic = load_env_cfg(REBASE + "-Critic", play=play)
+    hist = load_env_cfg(REBASE + "-Critic-History", play=play)
+    assert list(critic.observations["critic"].terms) == [
+        *base.observations["critic"].terms,
+        "ball_contact",
+    ]
+    assert list(critic.observations["actor"].terms) == list(base.observations["actor"].terms)
+    assert critic.observations["actor"].history_length == 5
+    assert hist.observations["actor"].history_length == 15
+    assert list(hist.observations["critic"].terms) == list(critic.observations["critic"].terms)
+
+
+def test_padded_actor_history_keeps_the_actions(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    import torch
+
+    dims, h_old, h_new, rows = [20, 20, 3, 3, 20, 3], 5, 15, 16
+    a_old, c_old = h_old * sum(dims), 87
+    g = torch.Generator().manual_seed(0)
+
+    def norm_sd(n: int) -> dict:
+        return {
+            "obs_normalizer._mean": torch.randn(1, n, generator=g),
+            "obs_normalizer._var": torch.rand(1, n, generator=g) + 0.5,
+            "obs_normalizer._std": torch.rand(1, n, generator=g) + 0.5,
+            "mlp.0.weight": torch.randn(rows, n, generator=g),
+            "mlp.0.bias": torch.randn(rows, generator=g),
+        }
+
+    actor, critic = norm_sd(a_old), norm_sd(c_old)
+    opt = {
+        "state": {
+            0: {"exp_avg": torch.randn(rows, a_old, generator=g)},
+            1: {"exp_avg": torch.randn(rows, c_old, generator=g)},
+        },
+        "param_groups": [],
+    }
+    src, dst = tmp_path / "src.pt", tmp_path / "dst.pt"
+    ck = {"actor_state_dict": actor, "critic_state_dict": critic, "optimizer_state_dict": opt}
+    torch.save(ck, src)
+    script = Path(__file__).parents[1] / "scripts" / "make_padded_init.py"
+    args = ["--actor-history", "5", "15", "--actor-term-dims", ",".join(map(str, dims))]
+    subprocess.run([sys.executable, str(script), str(src), str(dst), "92", *args], check=True)
+    new = torch.load(dst, weights_only=False)
+    na, nc = new["actor_state_dict"], new["critic_state_dict"]
+    assert na["mlp.0.weight"].shape == (rows, h_new * sum(dims))
+    assert nc["mlp.0.weight"].shape == (rows, 92)
+    assert new["optimizer_state_dict"]["state"][0]["exp_avg"].shape == (rows, h_new * sum(dims))
+
+    def first_layer(sd: dict, x: torch.Tensor) -> torch.Tensor:
+        mean, std = sd["obs_normalizer._mean"], sd["obs_normalizer._std"]
+        return (x - mean) / std @ sd["mlp.0.weight"].T + sd["mlp.0.bias"]
+
+    # The new layout: per term the 10 new steps (any values), then the 5 old steps.
+    x_old = torch.randn(4, a_old, generator=g)
+    parts, start = [], 0
+    for d in dims:
+        parts += [torch.randn(4, (h_new - h_old) * d, generator=g), x_old[:, start : start + 5 * d]]
+        start += 5 * d
+    x_new = torch.cat(parts, dim=-1)
+    torch.testing.assert_close(first_layer(na, x_new), first_layer(actor, x_old))
+    x_c = torch.randn(4, c_old, generator=g)
+    x_c_new = torch.cat([x_c, torch.randn(4, 5, generator=g)], dim=-1)
+    torch.testing.assert_close(first_layer(nc, x_c_new), first_layer(critic, x_c))
