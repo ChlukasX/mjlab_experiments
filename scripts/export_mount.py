@@ -4,7 +4,8 @@ PARKED: `deploy/` is not tracked in git. This script works only on a
 machine that has the local `deploy/bitbots/` directory, including `mount_obs.py`. It stays until a
 deploy strategy exists.
 
-Writes `<out>/<name>.onnx` (normalizer included; input [1, 345], output [1, 20]) and
+Writes `<out>/<name>.onnx` (normalizer included; input [1, actor size], output [1, 20]; actor size
+345, 1035 with `History` or `ContactCurr`, 1080 with `Accel`) and
 `<out>/<name>.yaml`, a `bitbots_rl_motion` parameter file for `deploy/bitbots/mount_ball_node.py`
 with the joint order, home pose, gains, joint ranges and on-ball latch taken from the task.
 Checks that onnxruntime reproduces the PyTorch policy.
@@ -128,6 +129,11 @@ params = {
         # null = zeros on the ball. Default: size 5.
         "kin_ball_radius": BALL_SIZES[5][0] if ball_term.get("kinematic") is not None else None,
         "ankle_above_contact": ON_BALL_Z_CENTER,
+    },
+    # Actor input layout for mount_obs.py: history length and the -Accel term `base_lin_acc`.
+    "observations": {
+        "history": int(cfg.observations["actor"].history_length),
+        "accel": "base_lin_acc" in cfg.observations["actor"].terms,
     },
     # Home pose (action 0, last-action input 0) this long after activation, then the policy.
     "start_hold_s": START_HOLD_S if isinstance(term, HoldJointPositionAction) else 0.0,
