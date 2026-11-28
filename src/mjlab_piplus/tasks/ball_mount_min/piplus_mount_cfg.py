@@ -246,17 +246,24 @@ def ball_floor_obs(env, ball_cfg: SceneEntityCfg) -> torch.Tensor:
 
 
 def next_curriculum_level(
-    level: int, level_iters: float, stage_iters: float, share: float, threshold: float
+    level: int,
+    level_iters: float,
+    stage_iters: float,
+    share: float,
+    threshold: float,
+    down_factor: float = GATE_DOWN_FACTOR,
+    hold_iters: float = GATE_HOLD_ITERS,
 ) -> int:
     """Gate level of CONTACT_LEVELS after this step: the rules of `next_contact_level`
-    (`-CGate`) with the threshold `threshold`."""
+    (`-CGate`) with the threshold `threshold`; down below `down_factor` of it after
+    `hold_iters` at the level."""
     if level < len(CONTACT_LEVELS) - 1 and level_iters >= GATE_MIN_ITERS and share >= threshold:
         return level + 1
     if (
         level > 0
-        and level_iters >= GATE_HOLD_ITERS
+        and level_iters >= hold_iters
         and stage_iters >= MIN_ITERS
-        and share < GATE_DOWN_FACTOR * threshold
+        and share < down_factor * threshold
     ):
         return level - 1
     return level
@@ -269,13 +276,15 @@ def contact_levels(
     start_level: int = 0,
     mix: float = LEVEL_MIX,
     advance_share: float = 0.0,
+    down_factor: float = GATE_DOWN_FACTOR,
+    hold_iters: float = GATE_HOLD_ITERS,
 ) -> dict[str, torch.Tensor]:
     """Set the contacts of the reset envs. Foot-ball: `contact_gate` at its last level, held,
     damping FOOT_BALL_DAMPING (the `ci3` recipe). On top, CONTACT_LEVELS: a share `mix` of the
     reset envs draws a level below the gate level (uniform), the others take the gate level. The
     gate level goes up when the running stance share of `stage_curriculum` reaches
-    `advance_share` (0: the threshold of the stage) and down below GATE_DOWN_FACTOR of it.
-    `start_level`: the first gate level, for a resume."""
+    `advance_share` (0: the threshold of the stage) and down below `down_factor` of it after
+    `hold_iters` iterations at the level. `start_level`: the first gate level, for a resume."""
     contact_gate(
         env,
         env_ids,
@@ -306,6 +315,8 @@ def contact_levels(
         0.0 if stage_t0 is None else (now - stage_t0) / STEPS_PER_ITER,
         getattr(env, "_cur_share", 0.0),
         advance_share if advance_share > 0 else gate_threshold(stage),
+        down_factor,
+        hold_iters,
     )
     if level != env._ccur_level:
         env._ccur_level, env._ccur_t0 = level, now
@@ -509,7 +520,14 @@ def piplus_mount_env_cfg(
             cfg.events["ball_floor_fields"] = EventTermCfg(func=ball_floor_fields, mode="startup")
             cfg.curriculum["contact"] = CurriculumTermCfg(
                 func=contact_levels,
-                params={"ball_cfg": ball, "start_level": 0, "mix": LEVEL_MIX, "advance_share": 0.0},
+                params={
+                    "ball_cfg": ball,
+                    "start_level": 0,
+                    "mix": LEVEL_MIX,
+                    "advance_share": 0.0,
+                    "down_factor": GATE_DOWN_FACTOR,
+                    "hold_iters": GATE_HOLD_ITERS,
+                },
             )
         cfg.observations["critic"].terms["ball_floor"] = ObservationTermCfg(
             func=ball_floor_obs, params={"ball_cfg": ball}

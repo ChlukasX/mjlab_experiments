@@ -184,6 +184,10 @@ def test_contact_levels_gate_and_mix() -> None:
     assert nxt(0, pm.GATE_MIN_ITERS - 1, long, t, t) == 0
     assert nxt(top, long, long, 1.0, t) == top
     assert nxt(5, long, long, 0.5 * t, t) == 4
+    # ia1c settings: down only below 0.6 of the threshold, after 500 iterations at the level.
+    assert nxt(7, long, long, 0.29, t, 0.6, 500) == 7
+    assert nxt(7, 499, long, 0.2, t, 0.6, 500) == 7
+    assert nxt(7, 500, long, 0.2, t, 0.6, 500) == 6
 
     n = 256
     model = SimpleNamespace(
