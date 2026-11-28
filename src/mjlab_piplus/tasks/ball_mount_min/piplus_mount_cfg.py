@@ -22,8 +22,12 @@ Flags:
   `ball_floor` after `ball_contact`.
 - `imu_accel` (docs/mount_imu_accel): actor term `base_lin_acc` (accelerometer of the IMU,
   mean over the control step, base frame, m/s², with gravity), appended after `ball_pos`.
+- `load_latch` (docs/mount_load_latch): the on-ball latch of `ball_pos` also needs load on the
+  higher foot: the static foot force of its leg (`static_foot_force`, from the motor torques with
+  a reading error) above LOAD_LATCH_MIN of the robot weight for LOAD_LATCH_STEPS steps.
 """
 
+import math
 from dataclasses import replace
 from functools import partial
 
@@ -41,6 +45,7 @@ from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.rl import RslRlOnPolicyRunnerCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse
 
+from mjlab_piplus.common.ball_stance import sole_clearance
 from mjlab_piplus.common.events import all_envs
 from mjlab_piplus.common.football import BALL_SIZES
 from mjlab_piplus.common.rewards.stance import free_foot_contact
@@ -105,9 +110,11 @@ from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_curriculum_cfg import (
     stance_duration,
 )
 from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_kinlatch_cfg import (
+    LATCH_DISABLED,
     SOLE_GAP_ERROR,
     SOLE_GAP_LATCH,
     ball_pos_sole_gap_latch,
+    sole_gap,
 )
 from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_robotfit_cfg import (
     LEG_EFFORT_LIMIT,
@@ -160,6 +167,17 @@ LEVEL_MIX = 0.25  # share of reset envs that draw a level below the gate level
 # -Accel (docs/mount_imu_accel). Uniform noise on the accelerometer, m/s².
 ACCEL_NOISE = 0.5
 GRAVITY = 9.81
+# -LoadLatch (docs/mount_load_latch). Values from the load probe of `ia1b` (eval_policy.py
+# --load-probe --load-torque-error): t = 0.6 fired with < 10% of the weight on the foot in 2% of
+# the episodes, 200 ms after half of the weight was on it.
+LOAD_LATCH_MIN = 0.6  # vertical foot force, fraction of the robot weight
+LOAD_LATCH_STEPS = 3  # control steps in a row
+LOAD_TORQUE_SCALE = 0.2  # motor torque reading: per motor and episode a scale 1 +- this
+LOAD_TORQUE_NOISE = 1.0  # Nm, uniform per step
+# Damped least squares of the foot wrench, float64: finite at a singular leg pose; small against
+# the eigenvalues of J^T J (levers of 0.1-0.4 m), so the solution equals the exact one.
+LOAD_DAMPING = 1e-9
+LOAD_LEG_JOINTS = ("hip_pitch", "hip_roll", "thigh", "calf", "ankle_pitch", "ankle_roll")
 
 
 def ball_contact_obs(env, ball_cfg: SceneEntityCfg) -> torch.Tensor:
@@ -203,6 +221,156 @@ def base_lin_acc(env) -> torch.Tensor:
         env._acc_val = quat_apply_inverse(data.root_link_quat_w, a)
         env._acc_v, env._acc_step = v, env.common_step_counter
     return env._acc_val
+
+
+def static_foot_force(
+    anchor: torch.Tensor,
+    axis: torch.Tensor,
+    com_sum: torch.Tensor,
+    mass_sum: torch.Tensor,
+    foot: torch.Tensor,
+    tau: torch.Tensor,
+    gravity: float = GRAVITY,
+) -> torch.Tensor:
+    """[..., 6] foot wrench (world force N, torque N m) of one leg from the static model
+    J^T F = g(q) - tau. Per leg joint (last but one dim, 6): `anchor` and `axis` [..., 6, 3] in the
+    world; `com_sum` [..., 6, 3] the sum of mass x centre of mass of the bodies the joint carries;
+    `mass_sum` [6] their mass; `foot` [..., 3] the wrench point; `tau` [..., 6] motor torque, N m.
+    g(q) is the bias force of gravity (MuJoCo `qfrc_bias` at zero velocity)."""
+    g = torch.tensor([0.0, 0.0, -gravity], device=anchor.device, dtype=anchor.dtype)
+    lever = com_sum - mass_sum[:, None] * anchor  # sum of m (com - anchor)
+    bias = -(axis * torch.cross(lever, g.expand_as(lever), dim=-1)).sum(-1)  # [..., 6]
+    jp = torch.cross(axis, foot.unsqueeze(-2) - anchor, dim=-1)  # [..., joint, 3]
+    jt = torch.cat([jp, axis], dim=-1)  # J^T: [..., joint, wrench]
+    jt, rhs = jt.double(), (bias - tau).unsqueeze(-1).double()
+    eye = LOAD_DAMPING * torch.eye(6, device=anchor.device, dtype=torch.float64)
+    wrench = jt.transpose(-1, -2) @ torch.linalg.solve(jt @ jt.transpose(-1, -2) + eye, rhs)
+    return wrench[..., 0].to(anchor.dtype)
+
+
+def carried_mass(mj: mujoco.MjModel, jid: list[list[int]]) -> torch.Tensor:
+    """[leg, joint, body] mass of each body that the joint carries (its subtree), else 0."""
+    weight = torch.zeros(len(jid), len(jid[0]), mj.nbody)
+    for leg, ids in enumerate(jid):
+        for k, j in enumerate(ids):
+            top = int(mj.jnt_bodyid[j])
+            for b in range(mj.nbody):
+                c = b
+                while c not in (0, top):
+                    c = int(mj.body_parentid[c])
+                if c == top:
+                    weight[leg, k, b] = float(mj.body_mass[b])
+    return weight
+
+
+def leg_model(env, feet: SceneEntityCfg) -> dict:
+    """Index tables of the static leg model (nominal masses), cached on the env; legs in the
+    order of `feet`."""
+    if not hasattr(env, "_leg_model"):
+        mj, robot, dev = env.sim.mj_model, env.scene["robot"], env.device
+        sides = [robot.body_names[i][0] for i in feet.body_ids]  # "r" / "l"
+        jid = [[mj.joint(f"robot/{s}_{j}_joint").id for j in LOAD_LEG_JOINTS] for s in sides]
+        weight = carried_mass(mj, jid)
+        robot_mass = sum(
+            float(mj.body_mass[b]) for b in range(mj.nbody) if mj.body(b).name.startswith("robot/")
+        )
+        an = list(robot.actuator_names)
+        env._leg_model = {
+            "jid": torch.tensor(jid, device=dev),
+            "weight": weight.to(dev),
+            "mass": weight.sum(-1).to(dev),  # [leg, joint]
+            "foot": torch.tensor(
+                [mj.body(f"robot/{s}_ankle_roll_link").id for s in sides], device=dev
+            ),
+            "act": torch.tensor(
+                [[an.index(f"{s}_{j}_joint") for j in LOAD_LEG_JOINTS] for s in sides], device=dev
+            ),
+            "robot_weight": robot_mass * GRAVITY,
+        }
+    return env._leg_model
+
+
+def foot_load(env, feet: SceneEntityCfg, torque_scale: float, torque_noise: float) -> torch.Tensor:
+    """[B, 2] static vertical foot force of each leg (order of `feet`), fraction of the robot
+    weight, from the motor torques with a reading error: per motor and episode a scale
+    1 +- `torque_scale`, per step a noise +- `torque_noise` N m (uniform)."""
+    lm = leg_model(env, feet)
+    d = env.sim.data
+    fresh = env.episode_length_buf == 0
+    if not hasattr(env, "_load_scale"):
+        env._load_scale = torch.ones(env.num_envs, *lm["jid"].shape, device=env.device)
+        fresh = torch.ones_like(fresh)
+    if fresh.any():
+        env._load_scale[fresh] = (
+            1 + (torch.rand_like(env._load_scale[fresh]) * 2 - 1) * torque_scale
+        )
+    tau = env.scene["robot"].data.actuator_force[:, lm["act"]] * env._load_scale
+    tau = tau + (torch.rand_like(tau) * 2 - 1) * torque_noise
+    anchor, axis = d.xanchor[:, lm["jid"]], d.xaxis[:, lm["jid"]]  # [B, leg, joint, 3]
+    com_sum = torch.einsum("ljb,nbc->nljc", lm["weight"], d.xipos)
+    wrench = torch.stack(
+        [
+            static_foot_force(
+                anchor[:, i],
+                axis[:, i],
+                com_sum[:, i],
+                lm["mass"][i],
+                d.xpos[:, lm["foot"][i]],
+                tau[:, i],
+            )
+            for i in range(2)
+        ],
+        dim=1,
+    )
+    return wrench[..., 2] / lm["robot_weight"]
+
+
+def ball_pos_load_latch(
+    env,
+    asset_cfg: SceneEntityCfg,
+    ball_cfg: SceneEntityCfg,
+    height_threshold: float,
+    bias: tuple[float, float, float],
+    max_tilt: float,
+    kinematic: SceneEntityCfg,
+    kin_bias: float,
+    gap: float,
+    gap_error: float,
+    load_min: float,
+    load_steps: int,
+    torque_scale: float,
+    torque_noise: float,
+    step_noise: float = 0.0,
+) -> torch.Tensor:
+    """`ball_pos_camera` with a load-confirmed latch: latched once, for `load_steps` steps in a
+    row, the sole gap plus its per-episode error is above `gap` (m), the torso is upright, the
+    static foot force of the higher foot (`foot_load`) is above `load_min` of the robot weight."""
+    if hasattr(env, "_on_ball_latch") and height_threshold < LATCH_DISABLED:
+        fresh = env.episode_length_buf == 0
+        robot = env.scene[asset_cfg.name]
+        high = sole_clearance(env, kinematic).argmax(dim=-1)
+        load = foot_load(env, kinematic, torque_scale, torque_noise)
+        load = load.gather(1, high.unsqueeze(1))[:, 0]
+        upright = -robot.data.projected_gravity_b[:, 2] > math.cos(max_tilt)
+        err = getattr(env, "_gap_error", torch.zeros(env.num_envs, device=env.device))
+        ok = (sole_gap(env, kinematic) + err > gap) & upright & (load > load_min) & ~fresh
+        run = getattr(env, "_load_run", torch.zeros(env.num_envs, device=env.device))
+        env._load_run = torch.where(ok, run + 1, torch.zeros_like(run))
+        env._on_ball_latch |= env._load_run >= load_steps
+    # The gap alone must not latch: the inner latch gets an infinite gap.
+    return ball_pos_camera(
+        env,
+        asset_cfg,
+        ball_cfg,
+        height_threshold,
+        bias,
+        max_tilt,
+        kinematic,
+        kin_bias,
+        math.inf,
+        gap_error,
+        step_noise=step_noise,
+    )
 
 
 def ball_floor_spec(spec: mujoco.MjSpec) -> None:
@@ -343,6 +511,7 @@ def piplus_mount_env_cfg(
     actor_history: int = 5,
     contact_curriculum: bool = False,
     imu_accel: bool = False,
+    load_latch: bool = False,
 ) -> ManagerBasedRlEnvCfg:
     """Mount task with everything of `-CGate`; flags in the module docstring."""
     feet = SceneEntityCfg("robot", body_names=_FEET)
@@ -540,6 +709,15 @@ def piplus_mount_env_cfg(
             params={},
             noise=replace(gyro.noise, n_min=-ACCEL_NOISE, n_max=ACCEL_NOISE),
         )
+    if load_latch:
+        actor_ball.func = ball_pos_load_latch
+        actor_ball.params = {
+            **actor_ball.params,
+            "load_min": LOAD_LATCH_MIN,
+            "load_steps": LOAD_LATCH_STEPS,
+            "torque_scale": LOAD_TORQUE_SCALE,
+            "torque_noise": LOAD_TORQUE_NOISE,
+        }
     return cfg
 
 

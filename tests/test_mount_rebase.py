@@ -293,3 +293,65 @@ def test_padded_actor_append_keeps_the_actions(tmp_path: Path) -> None:
     assert not na["mlp.0.weight"][:, a_old:].any()
     assert torch.allclose(na["obs_normalizer._mean"][0, a_old:], torch.tensor([0, 0, 9.8] * 2))
     assert torch.allclose(na["obs_normalizer._std"][0, a_old:], torch.tensor([6.0, 4, 8] * 2))
+
+
+LOAD_LATCH = "Mjlab-Piplus-Mount-Rebase-LoadLatch"
+
+
+@pytest.mark.parametrize("play", [False, True])
+def test_load_latch_flags(play: bool) -> None:
+    from mjlab.tasks.registry import load_env_cfg
+
+    import mjlab_piplus.tasks  # noqa: F401
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    acc = load_env_cfg(ACCEL, play=play)
+    ll = load_env_cfg(LOAD_LATCH, play=play)
+    for group in ("actor", "critic"):
+        assert list(ll.observations[group].terms) == list(acc.observations[group].terms)
+    ball = ll.observations["actor"].terms["ball_pos"]
+    assert ball.func is pm.ball_pos_load_latch
+    assert ball.params["load_min"] == pm.LOAD_LATCH_MIN
+    assert ball.params["load_steps"] == pm.LOAD_LATCH_STEPS
+    assert list(ll.rewards) == list(acc.rewards)
+
+
+def test_static_foot_force_equals_mujoco() -> None:
+    """J^T F = qfrc_bias - tau with MuJoCo's own Jacobian and gravity bias, on random poses."""
+    import mujoco
+    import numpy as np
+    import torch
+
+    from mjlab_piplus.robot.piplus_constants import get_spec
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    m = get_spec().compile()
+    d = mujoco.MjData(m)
+    jid = [[m.joint(f"{s}_{j}_joint").id for j in pm.LOAD_LEG_JOINTS] for s in ("r", "l")]
+    mass = pm.carried_mass(m, jid).double()
+    rng = np.random.default_rng(0)
+    jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+    for _ in range(5):
+        d.qpos[:] = m.qpos0
+        d.qpos[3:7] = rng.normal(size=4) / 10 + [1, 0, 0, 0]
+        d.qpos[3:7] /= np.linalg.norm(d.qpos[3:7])
+        d.qpos[7:] += rng.uniform(-0.4, 0.4, m.nq - 7)
+        mujoco.mj_forward(m, d)
+        for leg in range(2):
+            dof = [int(m.jnt_dofadr[j]) for j in jid[leg]]
+            foot = m.body(f"{'rl'[leg]}_ankle_roll_link").id
+            tau = rng.normal(0, 5, 6)
+            mujoco.mj_jacBody(m, d, jacp, jacr, foot)
+            jac = np.vstack([jacp, jacr])[:, dof]
+            want = np.linalg.solve(jac.T, d.qfrc_bias[dof] - tau)
+            t = torch.as_tensor
+            got = pm.static_foot_force(
+                t(d.xanchor[jid[leg]]),
+                t(d.xaxis[jid[leg]]),
+                torch.einsum("jb,bc->jc", mass[leg], t(d.xipos)),
+                mass[leg].sum(-1),
+                t(d.xpos[foot]),
+                t(tau),
+                gravity=-float(m.opt.gravity[2]),
+            )
+            assert np.allclose(got.numpy(), want, rtol=1e-3, atol=1e-2)

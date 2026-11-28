@@ -149,6 +149,15 @@ REBASE_VARIANTS = {
     "-ContactCurr-Accel": dict(
         contact_critic=True, actor_history=15, contact_curriculum=True, imu_accel=True
     ),
+    # docs/mount_load_latch: adds LoadLatch to -ContactCurr-Accel (name without the two segments
+    # before it: at most 2 variant segments, decision of the user, Nov 28 2026).
+    "-LoadLatch": dict(
+        contact_critic=True,
+        actor_history=15,
+        contact_curriculum=True,
+        imu_accel=True,
+        load_latch=True,
+    ),
 }
 
 for suffix, flags in REBASE_VARIANTS.items():

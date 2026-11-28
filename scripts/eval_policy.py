@@ -16,9 +16,12 @@ and `--gait` (free-foot placement, floor taps, stance length, foot heading) add 
 """
 
 import argparse
+import copy
 import math
 from dataclasses import asdict
 
+import mujoco
+import numpy as np
 import torch
 
 from mjlab.envs import ManagerBasedRlEnv
@@ -218,6 +221,23 @@ parser.add_argument(
     help="per step with a foot flat on the ball: foot-ball tangential speed at the contact point, "
     "dips of the foot-ball force within the control step, ball skid speed at the floor, ball "
     "off the floor; printed for all, successful and failed envs",
+)
+parser.add_argument(
+    "--load-probe",
+    action="store_true",
+    help="per step: share of the knee torque on the higher foot (|tau_knee_high| / sum of both "
+    "knees; also knee + hip pitch) against the true foot-ball force of that foot, by phase; the "
+    "static foot-force estimate of the high leg (J^T F = g(q) - tau, first 4 s); and sweeps of "
+    "load-confirmed latches (sole gap and upright and signal > t for 3 steps)",
+)
+parser.add_argument(
+    "--load-torque-error",
+    type=float,
+    nargs=2,
+    default=(0.0, 0.0),
+    metavar=("SCALE", "NOISE"),
+    help="--load-probe: torque error of the static estimate, as a motor torque reading has it: "
+    "per motor and episode a scale 1 +- SCALE (uniform), per step a noise +- NOISE Nm (uniform)",
 )
 args = parser.parse_args()
 
@@ -455,6 +475,49 @@ sw = {
     for key in ("n", "slip", "slipfrac", "fdip", "dipfrac", "skid", "air")
 }
 z_hat = torch.tensor([0.0, 0.0, 1.0], device=dev)
+# Load probe (--load-probe): per-step samples by phase, latch sweep counters.
+LOAD_T = (0.4, 0.5, 0.6, 0.7, 0.8)
+LOAD_RUN = 3  # steps the share must stay above t
+if args.load_probe:
+    an = list(robot.actuator_names)
+    knee = torch.tensor([an.index("r_calf_joint"), an.index("l_calf_joint")], device=dev)
+    hip = torch.tensor([an.index("r_hip_pitch_joint"), an.index("l_hip_pitch_joint")], device=dev)
+    LEG_J = ("hip_pitch", "hip_roll", "thigh", "calf", "ankle_pitch", "ankle_roll")
+    legs = torch.tensor(
+        [[an.index(f"{side}_{j}_joint") for j in LEG_J] for side in ("r", "l")], device=dev
+    )  # [foot, joint]
+    weight = 9.81 * sum(
+        float(mj.body_mass[i]) for i in range(mj.nbody) if mj.body(i).name.startswith("robot/")
+    )
+    gap_cfg = cfg.observations["actor"].terms["ball_pos"].params
+    gap_t, tilt_t = gap_cfg.get("gap", 0.12), gap_cfg.get("max_tilt", 0.79)
+    lp = {k: [] for k in ("phase", "knee", "kneehip", "force", "tau_hi", "tau_lo")}
+    # Static estimate: CPU model without contacts; robot joint angles, zero velocity.
+    m_st = copy.deepcopy(mj)
+    m_st.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
+    d_st = mujoco.MjData(m_st)
+    leg_dof = [
+        [int(m_st.jnt_dofadr[m_st.joint(f"robot/{side}_{j}_joint").id]) for j in LEG_J]
+        for side in ("r", "l")
+    ]
+    ankle_bid = [m_st.body(f"robot/{side}_ankle_roll_link").id for side in ("r", "l")]
+    jacp, jacr = np.zeros((3, m_st.nv)), np.zeros((3, m_st.nv))
+    tq_err, tq_noise = args.load_torque_error
+    tq_scale = torch.ones(u.num_envs, 2, len(LEG_J), device=dev)
+    EST_S = 4.0  # s of each episode with the static estimate (the mount)
+    est_samples = {"phase": [], "est": [], "force": []}
+    EST_T = (0.2, 0.3, 0.4, 0.5, 0.6)
+    est_run = {t: torch.zeros(u.num_envs, device=dev) for t in EST_T}
+    est_fire = {t: torch.full((u.num_envs,), -1, device=dev) for t in EST_T}
+    est_force = {t: torch.full((u.num_envs,), float("nan"), device=dev) for t in EST_T}
+    run = {t: torch.zeros(u.num_envs, device=dev) for t in LOAD_T}
+    fire_step = {t: torch.full((u.num_envs,), -1, device=dev) for t in LOAD_T}
+    fire_force = {t: torch.full((u.num_envs,), float("nan"), device=dev) for t in LOAD_T}
+    base_fire = torch.full((u.num_envs,), -1, device=dev)
+    base_force = torch.full((u.num_envs,), float("nan"), device=dev)
+    load_on = torch.full(
+        (u.num_envs,), -1, device=dev
+    )  # first step with >= 50% weight on the high foot
 
 
 def heading(q):
@@ -558,6 +621,100 @@ for step in range(n_steps):
         sw["dipfrac"] += (dip < 0.3).float() * kf
         sw["skid"] += bottom[:, :2].norm(dim=-1) * kf
         sw["air"] += ((c[:, 2] - radius) > 0.002).float() * kf
+    if args.load_probe:
+        clear = sole_clearance(u, foot_cfg)  # [B, 2] lowest corner height per sole
+        hi_i = clear.argmax(dim=-1)
+        tau = robot.data.actuator_force.abs()
+        tk = tau[:, knee]
+        tkh = tk + tau[:, hip]
+        share_k = tk[ar, hi_i] / tk.sum(-1).clamp(min=1e-6)
+        share_kh = tkh[ar, hi_i] / tkh.sum(-1).clamp(min=1e-6)
+        fh = torch.stack(
+            [
+                u.scene[n].data.force_history[:, 0].norm(dim=-1).mean(dim=-1)
+                for n in FOOT_BALL_SENSORS
+            ],
+            dim=1,
+        )  # [B, foot] mean foot-ball force over the control step, N
+        f = fh[ar, hi_i] / weight  # high foot's ball force, fraction of the robot weight
+        gap = clear.max(dim=-1).values - clear.min(dim=-1).values
+        upright = -robot.data.projected_gravity_b[:, 2] > math.cos(tilt_t)
+        stance = (
+            single_leg_stance_lifted(
+                u,
+                foot_cfg,
+                ball_cfg,
+                None,
+                True,
+                STAND_FOOT_Z,
+                COM_OVER_BALL,
+                args.free_foot_clearance,
+            )
+            > 0
+        )
+        # 0 both low, no ball touch; 1 foot lifted > gap, no ball touch; 2 touch < 30% weight;
+        # 3 30-70%; 4 >= 70%, not a held stance; 5 held stance
+        phase = torch.where(
+            f < 0.02,
+            torch.where(gap > gap_t, 1, 0),
+            torch.where(f < 0.3, 2, torch.where(f < 0.7, 3, 4)),
+        )
+        phase = torch.where(stance, 5, phase)
+        alive = ~failed & ~dones.bool()
+        tl = tau[:, legs]  # [B, foot, joint]
+        lo_i = 1 - hi_i
+        for k, v in (
+            ("phase", phase),
+            ("knee", share_k),
+            ("kneehip", share_kh),
+            ("force", f),
+            ("tau_hi", tl[ar, hi_i]),
+            ("tau_lo", tl[ar, lo_i]),
+        ):
+            lp[k].append(v[alive])
+        fresh = u.episode_length_buf == 0
+        new = alive & (load_on < 0) & (f >= 0.5)
+        load_on[new] = step
+        latched = getattr(u, "_on_ball_latch", torch.zeros_like(failed))
+        nb = alive & (base_fire < 0) & latched
+        base_fire[nb], base_force[nb] = step, f[nb]
+        # Static foot force of the high leg (vertical, fraction of the weight), J^T F = g(q) - tau.
+        est = torch.zeros(u.num_envs, device=dev)
+        if fresh.any() or step == 0:
+            new_ep = fresh | (step == 0)
+            tq_scale[new_ep] = 1 + (torch.rand_like(tq_scale[new_ep]) * 2 - 1) * tq_err
+        if step * u.step_dt < EST_S:
+            sel = (alive & ((gap > gap_t) | ((phase >= 1) & (phase <= 4)))).nonzero().flatten()
+            if len(sel):
+                qpos = u.sim.data.qpos[sel].cpu().numpy()
+                tau_t = robot.data.actuator_force[sel][:, legs] * tq_scale[sel]  # [n, foot, joint]
+                tau_t = tau_t + (torch.rand_like(tau_t) * 2 - 1) * tq_noise
+                tau_s = tau_t.cpu().numpy()
+                his = hi_i[sel].cpu().numpy()
+                out = np.zeros(len(sel))
+                for k in range(len(sel)):
+                    d_st.qpos[:] = qpos[k]
+                    d_st.qvel[:] = 0.0
+                    mujoco.mj_forward(m_st, d_st)
+                    h = int(his[k])
+                    mujoco.mj_jacBody(m_st, d_st, jacp, jacr, ankle_bid[h])
+                    jac = np.vstack([jacp, jacr])[:, leg_dof[h]]  # [6 wrench, 6 joints]
+                    rhs = d_st.qfrc_bias[leg_dof[h]] - tau_s[k, h]
+                    wrench = np.linalg.lstsq(jac.T, rhs, rcond=None)[0]
+                    out[k] = wrench[2] / weight
+                est[sel] = torch.as_tensor(out, device=dev, dtype=torch.float32)
+                for key, v in (("phase", phase[sel]), ("est", est[sel]), ("force", f[sel])):
+                    est_samples[key].append(v)
+        for t in EST_T:
+            est_run[t] = torch.where(
+                (est > t) & (gap > gap_t) & upright & ~fresh, est_run[t] + 1, 0
+            )
+            nf = alive & (est_fire[t] < 0) & (est_run[t] >= LOAD_RUN)
+            est_fire[t][nf], est_force[t][nf] = step, f[nf]
+        for t in LOAD_T:
+            run[t] = torch.where((share_k > t) & (gap > gap_t) & upright & ~fresh, run[t] + 1, 0)
+            nf = alive & (fire_step[t] < 0) & (run[t] >= LOAD_RUN)
+            fire_step[t][nf], fire_force[t][nf] = step, f[nf]
     if args.gait and step * u.step_dt > 3.0:
         on = ~failed & getattr(
             u, "_on_ball_latch", support_foot(u, foot_cfg, ball_cfg, None, True).any(dim=-1)
@@ -742,6 +899,95 @@ if args.gait:
         f"  training term (free_foot_contact) active on {fs['term'] / st:.1%} of the on-ball steps; any sole on the floor "
         f"{fs['any_floor'] / st:.1%}"
     )
+if args.load_probe:
+    cat = {k: torch.cat(v) for k, v in lp.items()}
+    names = (
+        "both low",
+        "lifted, no touch",
+        "touch < 30%",
+        "load 30-70%",
+        "load >= 70%",
+        "held stance",
+    )
+    qs = torch.tensor([0.05, 0.5, 0.95], device=dev)
+    print(
+        "load probe: share of the high foot (|tau| knee; knee + hip pitch) by phase (true ball force / weight)"
+    )
+    for i, nm in enumerate(names):
+        m = cat["phase"] == i
+        if not m.any():
+            print(f"  {nm:<18} steps 0")
+            continue
+        qk = torch.quantile(cat["knee"][m][:200000], qs).tolist()
+        qh = torch.quantile(cat["kneehip"][m][:200000], qs).tolist()
+        qf = torch.quantile(cat["force"][m][:200000], qs).tolist()
+        print(
+            f"  {nm:<18} steps {int(m.sum()):>7}  knee p5/50/95 {qk[0]:.2f}/{qk[1]:.2f}/{qk[2]:.2f}  "
+            f"knee+hip {qh[0]:.2f}/{qh[1]:.2f}/{qh[2]:.2f}  force {qf[0]:.2f}/{qf[1]:.2f}/{qf[2]:.2f}"
+        )
+
+    def auc(a, b):  # P(b > a): 0.5 no separation, 1 b always above a
+        a, b = a[:20000], b[:20000]
+        r = torch.cat([a, b]).argsort().argsort().float()
+        return ((r[len(a) :].sum() - len(b) * (len(b) - 1) / 2) / (len(a) * len(b))).item()
+
+    hi, lo, ph = cat["tau_hi"], cat["tau_lo"], cat["phase"]
+    sh = hi / (hi + lo).clamp(min=1e-6)
+    a_m, b_m = ph == 1, ph == 4
+    print(
+        "load probe AUC 'lifted, no touch' vs 'load >= 70%' (high leg): share |tau_hi|/(hi+lo); |tau_hi|"
+    )
+    for j, nm in enumerate(LEG_J):
+        print(
+            f"  {nm:<12} share {auc(sh[a_m, j], sh[b_m, j]):.2f}  abs {auc(hi[a_m, j], hi[b_m, j]):.2f}  "
+            f"median |tau| no touch {hi[a_m, j].median().item():.2f} loaded {hi[b_m, j].median().item():.2f} Nm"
+        )
+    sh_all = hi.sum(-1) / (hi.sum(-1) + lo.sum(-1)).clamp(min=1e-6)
+    print(
+        f"  {'all 6':<12} share {auc(sh_all[a_m], sh_all[b_m]):.2f}  abs {auc(hi.sum(-1)[a_m], hi.sum(-1)[b_m]):.2f}"
+    )
+    dt_ms = u.step_dt * 1000
+
+    def latch_row(label, st, fo):
+        fired = st >= 0
+        both = fired & (load_on >= 0)
+        delay = (
+            ((st - load_on)[both].float() * dt_ms).median().item() if both.any() else float("nan")
+        )
+        false = (fo[fired] < 0.1).float().mean().item() if fired.any() else float("nan")
+        ok_f = success[fired].float().mean().item() if fired.any() else float("nan")
+        print(
+            f"  {label:<22} fired {fired.float().mean().item():>5.0%}  ball force < 10% at fire {false:>5.1%}  "
+            f"median fire - load onset {delay:>+6.0f} ms  success where fired {ok_f:.0%}"
+        )
+
+    print(
+        f"latch sweep (load onset = first step with >= 50% weight on the high foot, in {load_on.ge(0).float().mean().item():.0%} of envs)"
+    )
+    latch_row("task latch", base_fire, base_force)
+    for t in LOAD_T:
+        latch_row(f"gap + knee share > {t}", fire_step[t], fire_force[t])
+    es = {k: torch.cat(v) for k, v in est_samples.items()}
+    print(
+        f"static foot-force estimate of the high leg (first {EST_S:.0f} s; vertical, fraction of the weight)"
+    )
+    for i, nm in enumerate(names[1:5], start=1):
+        m = es["phase"] == i
+        if m.any():
+            q = torch.quantile(es["est"][m], qs).tolist()
+            print(
+                f"  {nm:<18} steps {int(m.sum()):>6}  estimate p5/50/95 {q[0]:.2f}/{q[1]:.2f}/{q[2]:.2f}"
+            )
+    a_m, b_m = es["phase"] == 1, es["phase"] == 4
+    if a_m.any() and b_m.any():
+        print(
+            f"  AUC 'lifted, no touch' vs 'load >= 70%' {auc(es['est'][a_m], es['est'][b_m]):.2f}"
+        )
+    t_m = es["phase"] >= 1
+    corr = torch.corrcoef(torch.stack([es["est"][t_m], es["force"][t_m]]))[0, 1].item()
+    print(f"  correlation estimate vs true ball force (lifted or touching) {corr:.2f}")
+    for t in EST_T:
+        latch_row(f"gap + estimate > {t}", est_fire[t], est_force[t])
 if args.slip_probe:
     for lab, m in (("all", torch.ones_like(success)), ("success", success), ("failed", ~success)):
         n = sw["n"][m].sum().clamp(min=1.0)
