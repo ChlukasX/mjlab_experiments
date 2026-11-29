@@ -35,12 +35,12 @@ from mjlab.utils.lab_api.math import (
 )
 
 import mjlab_piplus  # noqa: F401  (registers tasks)
-from mjlab_piplus.common.ball_stance import COM_OVER_BALL, STAND_FOOT_Z, ball_radii
+from mjlab_piplus.common.ball_stance import COM_OVER_BALL, STAND_FOOT_Z, ball_radii, sole_clearance
 from mjlab_piplus.common.observations import ball_pos_base_obs
 from mjlab_piplus.common.rewards.stance import single_leg_stance_lifted
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "bitbots"))
-from mount_obs import MountObs  # noqa: E402
+from mount_obs import MountObs, StaticLegs  # noqa: E402
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--onnx", default="deploy/bitbots/mount_ball.onnx")
@@ -65,6 +65,9 @@ if kin:  # the node's estimate has no error model; compare against the env's wit
     cfg.observations["actor"].terms["ball_pos"].params["kin_bias"] = 0.0
 if "gap" in cfg.observations["actor"].terms["ball_pos"].params:  # -KinLatch: same, for the gap
     cfg.observations["actor"].terms["ball_pos"].params["gap_error"] = 0.0
+if "load_min" in cfg.observations["actor"].terms["ball_pos"].params:  # -LoadLatch: exact torques
+    cfg.observations["actor"].terms["ball_pos"].params["torque_scale"] = 0.0
+    cfg.observations["actor"].terms["ball_pos"].params["torque_noise"] = 0.0
 clip = load_rl_cfg(args.task).clip_actions  # the env must clip as in training and on the robot
 env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg, device=dev), clip_actions=clip)
 u = env.unwrapped
@@ -73,6 +76,12 @@ sess = ort.InferenceSession(args.onnx, providers=["CPUExecutionProvider"])
 inp = sess.get_inputs()[0].name
 obs_p = p.get("observations", {})  # exports before -Accel have no layout entry: 5, no accel
 accel = obs_p.get("accel", False)
+ob = p["on_ball"]
+legs = (
+    StaticLegs(Path(args.onnx).parent / ob["load_model"], j["ordered_relevant_joint_names"])
+    if "load_model" in ob
+    else None
+)
 builders = [
     MountObs(
         j["walkready_state"],
@@ -90,6 +99,9 @@ builders = [
         p["on_ball"].get("sole_corners"),
         obs_p.get("history", 5),
         accel,
+        legs,
+        ob.get("load_min"),
+        ob.get("load_steps"),
     )
     for _ in range(n)
 ]
@@ -116,6 +128,19 @@ def quat_to_gravity(q):  # (w, x, y, z) -> gravity in the body frame, as Gravity
 
 gravity_w = torch.tensor([0.0, 0.0, 9.81], device=dev)
 prev_v = robot.data.root_link_lin_vel_w.clone()
+# The builders take joint values in the order of the YAML; the env gives them in robot order.
+assert list(robot.joint_names) == list(j["ordered_relevant_joint_names"]), "joint order differs"
+an = list(robot.actuator_names)  # the arm actuators have no "_joint" suffix
+act_idx = [
+    an.index(nm if nm in an else nm.removesuffix("_joint"))
+    for nm in j["ordered_relevant_joint_names"]
+]
+latch_diff = 0  # steps where the robot-side latch and the env's latch differ
+# |robot-side - env| static foot force of the higher foot (fraction of the weight): robot side
+# with the encoder readings (bias included) and with the true joint angles.
+load_err = {"encoders": [], "true joints": []}
+if legs is not None:
+    from mjlab_piplus.tasks.ball_mount_min.piplus_mount_cfg import foot_load
 # Offset of ball_pos in the flat input, for its error.
 ball_at = builders[0].history * sum(d for _, d in builders[0].terms[:5])
 ball_end = ball_at + 3 * builders[0].history
@@ -154,6 +179,7 @@ for step in range(steps):
     a_w[u.episode_length_buf == 0] = 0.0
     acc = quat_apply_inverse(robot.data.root_link_quat_w, a_w + gravity_w).cpu().numpy()
     prev_v = v
+    effort = robot.data.actuator_force[:, act_idx].cpu().numpy()
     obs = np.stack(
         [
             b.build(
@@ -167,11 +193,28 @@ for step in range(steps):
                 nrm[i],
                 rot[i],
                 acc[i] if accel else None,
+                effort[i] if legs is not None else None,
             )
             for i, b in enumerate(builders)
         ]
     )
     # The env applied +-2 cm noise to the zeros after the latch only in training; play has no noise.
+    if legs is not None:
+        env_load = foot_load(u, foot_cfg, 0.0, 0.0).cpu().numpy()
+        grav = robot.data.projected_gravity_b.cpu().numpy()
+        q_true = robot.data.joint_pos.cpu().numpy()
+        high = sole_clearance(u, foot_cfg).argmax(dim=-1).cpu().numpy()
+        for i in range(0, n, 8):
+            h = int(high[i])
+            for key, qq in (("encoders", q[i]), ("true joints", q_true[i])):
+                load_err[key].append(
+                    abs(legs.foot_load(qq, effort[i], grav[i])[h] - env_load[i, h])
+                )
+    env_latch = getattr(u, "_on_ball_latch", None)
+    if env_latch is not None:
+        latch_diff += int(
+            (np.array([b.on_ball for b in builders]) != env_latch.cpu().numpy()).sum()
+        )
     diff = np.abs(obs - obs_env["actor"].cpu().numpy())
     obs_err = max(obs_err, float(diff.max()))
     ball_err = max(ball_err, float(diff[:, ball_at:ball_end].max()))
@@ -200,6 +243,14 @@ ok = ~failed & (hold / last >= 0.9)
 print(
     f"max |robot-side obs - training obs| {obs_err:.2e} (ball_pos {ball_err:.2e}, other terms {rest_err:.2e}); first-step target diff {tgt_err:.2e}"
 )
+print(f"latch: robot side and env differ on {latch_diff} env steps of {steps * n}")
+for key, v in load_err.items():
+    if v:
+        e = np.asarray(v)
+        print(
+            f"static foot force (higher foot) |robot side - env|, {key}: median {np.median(e):.2e}, "
+            f"p99 {np.quantile(e, 0.99):.2e}, max {e.max():.2e}"
+        )
 print(
     f"ONNX + robot-side observation: success {ok.mean():.0%}, survived {(~failed).mean():.0%} ({n} envs, {args.seconds:.0f} s)"
 )
