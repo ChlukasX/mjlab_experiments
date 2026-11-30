@@ -491,7 +491,15 @@ if args.load_probe:
     )
     gap_cfg = cfg.observations["actor"].terms["ball_pos"].params
     gap_t, tilt_t = gap_cfg.get("gap", 0.12), gap_cfg.get("max_tilt", 0.79)
-    lp = {k: [] for k in ("phase", "knee", "kneehip", "force", "tau_hi", "tau_lo")}
+    lp = {
+        k: []
+        for k in ("phase", "knee", "kneehip", "force", "tau_hi", "tau_lo", "vfoot", "vz", "lsum")
+    }
+    from mjlab_piplus.tasks.ball_mount_min.piplus_mount_cfg import foot_load
+
+    fire_v = torch.full(
+        (u.num_envs,), float("nan"), device=dev
+    )  # high foot speed at the task latch
     # Static estimate: CPU model without contacts; robot joint angles, zero velocity.
     m_st = copy.deepcopy(mj)
     m_st.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
@@ -662,6 +670,9 @@ for step in range(n_steps):
         phase = torch.where(stance, 5, phase)
         alive = ~failed & ~dones.bool()
         tl = tau[:, legs]  # [B, foot, joint]
+        # High foot velocity (world, m/s) and the static load of both feet (exact torques) summed.
+        vh = robot.data.body_link_vel_w[:, foot_cfg.body_ids, :3][ar, hi_i]
+        lsum = foot_load(u, foot_cfg, 0.0, 0.0).sum(-1)
         lo_i = 1 - hi_i
         for k, v in (
             ("phase", phase),
@@ -670,6 +681,9 @@ for step in range(n_steps):
             ("force", f),
             ("tau_hi", tl[ar, hi_i]),
             ("tau_lo", tl[ar, lo_i]),
+            ("vfoot", vh.norm(dim=-1)),
+            ("vz", vh[:, 2]),
+            ("lsum", lsum),
         ):
             lp[k].append(v[alive])
         fresh = u.episode_length_buf == 0
@@ -678,6 +692,7 @@ for step in range(n_steps):
         latched = getattr(u, "_on_ball_latch", torch.zeros_like(failed))
         nb = alive & (base_fire < 0) & latched
         base_fire[nb], base_force[nb] = step, f[nb]
+        fire_v[nb] = vh.norm(dim=-1)[nb]
         # Static foot force of the high leg (vertical, fraction of the weight), J^T F = g(q) - tau.
         est = torch.zeros(u.num_envs, device=dev)
         if fresh.any() or step == 0:
@@ -925,6 +940,23 @@ if args.load_probe:
             f"  {nm:<18} steps {int(m.sum()):>7}  knee p5/50/95 {qk[0]:.2f}/{qk[1]:.2f}/{qk[2]:.2f}  "
             f"knee+hip {qh[0]:.2f}/{qh[1]:.2f}/{qh[2]:.2f}  force {qf[0]:.2f}/{qf[1]:.2f}/{qf[2]:.2f}"
         )
+    print(
+        "load probe: high foot speed (m/s) and static load of both feet summed (fraction of the weight) by phase"
+    )
+    for i, nm in enumerate(names):
+        m = cat["phase"] == i
+        if m.any():
+            qv = torch.quantile(cat["vfoot"][m][:200000], qs).tolist()
+            qz = torch.quantile(cat["vz"][m][:200000], qs).tolist()
+            ql = torch.quantile(cat["lsum"][m][:200000], qs).tolist()
+            print(
+                f"  {nm:<18} |v| p5/50/95 {qv[0]:.2f}/{qv[1]:.2f}/{qv[2]:.2f}  vz {qz[0]:+.2f}/{qz[1]:+.2f}/{qz[2]:+.2f}  "
+                f"load sum {ql[0]:+.2f}/{ql[1]:+.2f}/{ql[2]:+.2f}"
+            )
+    fv = fire_v[~fire_v.isnan()]
+    if len(fv):
+        q = torch.quantile(fv, qs).tolist()
+        print(f"  high foot speed at the task latch p5/50/95 {q[0]:.2f}/{q[1]:.2f}/{q[2]:.2f} m/s")
 
     def auc(a, b):  # P(b > a): 0.5 no separation, 1 b always above a
         a, b = a[:20000], b[:20000]
