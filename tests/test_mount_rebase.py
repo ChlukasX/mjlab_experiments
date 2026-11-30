@@ -355,3 +355,44 @@ def test_static_foot_force_equals_mujoco() -> None:
                 gravity=-float(m.opt.gravity[2]),
             )
             assert np.allclose(got.numpy(), want, rtol=1e-3, atol=1e-2)
+
+
+SLOW_MOUNT = "Mjlab-Piplus-Mount-Rebase-SlowMount"
+
+
+@pytest.mark.parametrize("play", [False, True])
+def test_slow_mount_flags(play: bool) -> None:
+    from mjlab.tasks.registry import load_env_cfg
+
+    import mjlab_piplus.tasks  # noqa: F401
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    ll = load_env_cfg(LOAD_LATCH, play=play)
+    sm = load_env_cfg(SLOW_MOUNT, play=play)
+    for group in ("actor", "critic"):
+        assert list(sm.observations[group].terms) == list(ll.observations[group].terms)
+    ball = (sm.observations["actor"].terms["ball_pos"], ll.observations["actor"].terms["ball_pos"])
+    assert ball[0].func is ball[1].func and ball[0].params == ball[1].params
+    assert list(sm.rewards) == [*ll.rewards, "swing_speed"]
+    assert sm.rewards["swing_speed"].weight == pm.SWING_SPEED_WEIGHT < 0
+
+
+def test_swing_speed_is_the_squared_excess_of_the_higher_foot_before_the_latch() -> None:
+    from types import SimpleNamespace
+    from unittest import mock
+
+    import torch
+
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    vel = torch.zeros(3, 2, 6)
+    vel[:, 0, 2] = 1.5  # right foot rises at 1.5 m/s
+    vel[:, 1, 0] = 0.2
+    robot = SimpleNamespace(data=SimpleNamespace(body_link_vel_w=vel))
+    env = SimpleNamespace(scene={"robot": robot}, _on_ball_latch=torch.tensor([False, False, True]))
+    feet = SimpleNamespace(body_ids=[0, 1])
+    # env 0: right foot higher; env 1: left foot higher; env 2: right higher but latched
+    clear = torch.tensor([[0.2, 0.0], [0.0, 0.2], [0.2, 0.0]])
+    with mock.patch.object(pm, "sole_clearance", return_value=clear):
+        out = pm.swing_speed(env, feet, cap=0.5)
+    assert torch.allclose(out, torch.tensor([1.0, 0.0, 0.0]))

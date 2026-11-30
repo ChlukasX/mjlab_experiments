@@ -493,13 +493,38 @@ if args.load_probe:
     gap_t, tilt_t = gap_cfg.get("gap", 0.12), gap_cfg.get("max_tilt", 0.79)
     lp = {
         k: []
-        for k in ("phase", "knee", "kneehip", "force", "tau_hi", "tau_lo", "vfoot", "vz", "lsum")
+        for k in (
+            "phase",
+            "knee",
+            "kneehip",
+            "force",
+            "tau_hi",
+            "tau_lo",
+            "vfoot",
+            "vz",
+            "lsum",
+            "vrel",
+        )
     }
-    from mjlab_piplus.tasks.ball_mount_min.piplus_mount_cfg import foot_load
+    from mjlab_piplus.tasks.ball_mount_min.piplus_mount_cfg import foot_load, foot_speed_rel_base
 
     fire_v = torch.full(
         (u.num_envs,), float("nan"), device=dev
     )  # high foot speed at the task latch
+    # Latch rule sweep on the static load of the higher foot (torque error of the task): a run of N
+    # steps above t, or the mean of the last N steps above t; both with sole gap and upright.
+    RULES = [
+        ("run", 3, 0.6),
+        ("run", 5, 0.6),
+        ("mean", 3, 0.6),
+        ("mean", 5, 0.6),
+        ("mean", 5, 0.5),
+        ("mean", 8, 0.5),
+    ]
+    load_hist = torch.zeros(u.num_envs, 8, device=dev)
+    rule_run = [torch.zeros(u.num_envs, device=dev) for _ in RULES]
+    rule_fire = [torch.full((u.num_envs,), -1, device=dev) for _ in RULES]
+    rule_force = [torch.full((u.num_envs,), float("nan"), device=dev) for _ in RULES]
     # Static estimate: CPU model without contacts; robot joint angles, zero velocity.
     m_st = copy.deepcopy(mj)
     m_st.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
@@ -684,6 +709,7 @@ for step in range(n_steps):
             ("vfoot", vh.norm(dim=-1)),
             ("vz", vh[:, 2]),
             ("lsum", lsum),
+            ("vrel", foot_speed_rel_base(u, foot_cfg)[ar, hi_i]),
         ):
             lp[k].append(v[alive])
         fresh = u.episode_length_buf == 0
@@ -693,6 +719,21 @@ for step in range(n_steps):
         nb = alive & (base_fire < 0) & latched
         base_fire[nb], base_force[nb] = step, f[nb]
         fire_v[nb] = vh.norm(dim=-1)[nb]
+        lh = foot_load(u, foot_cfg, 0.2, 1.0).gather(1, hi_i.unsqueeze(1))[:, 0]
+        load_hist = torch.where(
+            fresh.unsqueeze(1), torch.zeros_like(load_hist), load_hist.roll(1, 1)
+        )
+        load_hist[:, 0] = lh
+        cond = (gap > gap_t) & upright & ~fresh
+        for r, (kind, nst, t) in enumerate(RULES):
+            if kind == "run":
+                rule_run[r] = torch.where(cond & (lh > t), rule_run[r] + 1, 0)
+                ok = rule_run[r] >= nst
+            else:
+                rule_run[r] = torch.where(cond, rule_run[r] + 1, 0)
+                ok = (rule_run[r] >= nst) & (load_hist[:, :nst].mean(dim=1) > t)
+            nf = alive & (rule_fire[r] < 0) & ok
+            rule_fire[r][nf], rule_force[r][nf] = step, f[nf]
         # Static foot force of the high leg (vertical, fraction of the weight), J^T F = g(q) - tau.
         est = torch.zeros(u.num_envs, device=dev)
         if fresh.any() or step == 0:
@@ -949,9 +990,11 @@ if args.load_probe:
             qv = torch.quantile(cat["vfoot"][m][:200000], qs).tolist()
             qz = torch.quantile(cat["vz"][m][:200000], qs).tolist()
             ql = torch.quantile(cat["lsum"][m][:200000], qs).tolist()
+            qr = torch.quantile(cat["vrel"][m][:200000], qs).tolist()
             print(
                 f"  {nm:<18} |v| p5/50/95 {qv[0]:.2f}/{qv[1]:.2f}/{qv[2]:.2f}  vz {qz[0]:+.2f}/{qz[1]:+.2f}/{qz[2]:+.2f}  "
                 f"load sum {ql[0]:+.2f}/{ql[1]:+.2f}/{ql[2]:+.2f}"
+                f"  |v rel base| {qr[0]:.2f}/{qr[1]:.2f}/{qr[2]:.2f}"
             )
     fv = fire_v[~fire_v.isnan()]
     if len(fv):
@@ -997,6 +1040,8 @@ if args.load_probe:
         f"latch sweep (load onset = first step with >= 50% weight on the high foot, in {load_on.ge(0).float().mean().item():.0%} of envs)"
     )
     latch_row("task latch", base_fire, base_force)
+    for r, (kind, nst, t) in enumerate(RULES):
+        latch_row(f"{kind} {nst} load > {t}", rule_fire[r], rule_force[r])
     for t in LOAD_T:
         latch_row(f"gap + knee share > {t}", fire_step[t], fire_force[t])
     es = {k: torch.cat(v) for k, v in est_samples.items()}

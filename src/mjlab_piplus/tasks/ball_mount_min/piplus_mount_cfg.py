@@ -25,6 +25,9 @@ Flags:
 - `load_latch` (docs/mount_load_latch): the on-ball latch of `ball_pos` also needs load on the
   higher foot: the static foot force of its leg (`static_foot_force`, from the motor torques with
   a reading error) above LOAD_LATCH_MIN of the robot weight for LOAD_LATCH_STEPS steps.
+- `slow_mount` (docs/mount_slow_swing; needs `load_latch`): before the latch, reward `swing_speed`
+  penalizes the speed of the higher foot above SWING_SPEED_CAP. The latch is the one of
+  `load_latch`.
 """
 
 import math
@@ -177,6 +180,13 @@ LOAD_TORQUE_NOISE = 1.0  # Nm, uniform per step
 # Damped least squares of the foot wrench, float64: finite at a singular leg pose; small against
 # the eigenvalues of J^T J (levers of 0.1-0.4 m), so the solution equals the exact one.
 LOAD_DAMPING = 1e-9
+# -SlowMount (docs/mount_slow_swing). ll1b swung the lifted foot at a median 1.5 m/s; at the
+# latch the foot moved at a median 0.52 m/s (load probe, docs/mount_load_latch log).
+SWING_SPEED_CAP = 0.5  # m/s, higher foot speed (world) that costs nothing before the latch
+# sw1 with -2 slowed the lifted foot only from 1.52 to 1.31 m/s (median) in 1300 iterations.
+SWING_SPEED_WEIGHT = -8.0  # per (m/s)^2 above the cap
+# The latch stays the one of -LoadLatch: a speed condition relative to the base, a longer run of
+# loaded steps, and a mean of the load over steps were all worse (docs/mount_slow_swing log).
 LOAD_LEG_JOINTS = ("hip_pitch", "hip_roll", "thigh", "calf", "ankle_pitch", "ankle_roll")
 
 
@@ -323,6 +333,30 @@ def foot_load(env, feet: SceneEntityCfg, torque_scale: float, torque_noise: floa
         dim=1,
     )
     return wrench[..., 2] / lm["robot_weight"]
+
+
+def foot_speed_rel_base(env, feet: SceneEntityCfg) -> torch.Tensor:
+    """[B, 2] speed (m/s) of each foot origin relative to the base (the base velocity and the base
+    rotation removed): what the robot computes from its joint velocities (J q_dot). Diagnostic of
+    `eval_policy.py --load-probe`."""
+    data = env.scene["robot"].data
+    pos = data.body_link_pos_w[:, feet.body_ids]
+    vel = data.body_link_vel_w[:, feet.body_ids, :3]
+    base_w = data.root_link_ang_vel_w.unsqueeze(1).expand_as(vel)
+    rel = vel - data.root_link_lin_vel_w.unsqueeze(1)
+    rel = rel - torch.cross(base_w, pos - data.root_link_pos_w.unsqueeze(1), dim=-1)
+    return rel.norm(dim=-1)
+
+
+def swing_speed(env, feet: SceneEntityCfg, cap: float) -> torch.Tensor:
+    """[B] (m/s)^2 by which the world speed of the higher foot exceeds `cap` (m/s), squared, while
+    the on-ball latch has not fired; 0 after it. Use with a negative weight."""
+    data = env.scene["robot"].data
+    high = sole_clearance(env, feet).argmax(dim=-1)
+    vel = data.body_link_vel_w[:, feet.body_ids, :3]
+    speed = vel.gather(1, high.view(-1, 1, 1).expand(-1, 1, 3))[:, 0].norm(dim=-1)
+    latched = getattr(env, "_on_ball_latch", torch.zeros_like(speed, dtype=torch.bool))
+    return torch.clamp(speed - cap, min=0.0).square() * (~latched).float()
 
 
 def ball_pos_load_latch(
@@ -512,6 +546,7 @@ def piplus_mount_env_cfg(
     contact_curriculum: bool = False,
     imu_accel: bool = False,
     load_latch: bool = False,
+    slow_mount: bool = False,
 ) -> ManagerBasedRlEnvCfg:
     """Mount task with everything of `-CGate`; flags in the module docstring."""
     feet = SceneEntityCfg("robot", body_names=_FEET)
@@ -718,6 +753,13 @@ def piplus_mount_env_cfg(
             "torque_scale": LOAD_TORQUE_SCALE,
             "torque_noise": LOAD_TORQUE_NOISE,
         }
+    if slow_mount:
+        assert load_latch, "slow_mount needs load_latch"
+        cfg.rewards["swing_speed"] = RewardTermCfg(
+            func=swing_speed,
+            weight=SWING_SPEED_WEIGHT,
+            params={"feet": SceneEntityCfg("robot", body_names=_FEET), "cap": SWING_SPEED_CAP},
+        )
     return cfg
 
 

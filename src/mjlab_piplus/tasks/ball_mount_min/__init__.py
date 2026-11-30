@@ -158,6 +158,15 @@ REBASE_VARIANTS = {
         imu_accel=True,
         load_latch=True,
     ),
+    # docs/mount_slow_swing: adds SlowMount to -LoadLatch.
+    "-SlowMount": dict(
+        contact_critic=True,
+        actor_history=15,
+        contact_curriculum=True,
+        imu_accel=True,
+        load_latch=True,
+        slow_mount=True,
+    ),
 }
 
 for suffix, flags in REBASE_VARIANTS.items():
