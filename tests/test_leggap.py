@@ -54,7 +54,8 @@ def test_no_old_task_has_the_term():
     from mjlab.tasks.registry import list_tasks
 
     for task in list_tasks():
-        if task.startswith(PREFIX) and not task.startswith(LEGGAP):  # -LegGap and its variants
+        # -LegGap, its variants, and the Mount-Rebase family (built from -CGate, a descendant)
+        if task.startswith(PREFIX) and not task.startswith((LEGGAP, "Mjlab-Piplus-Mount-Rebase")):
             assert TERM not in _cfg(task).rewards, task
 
 

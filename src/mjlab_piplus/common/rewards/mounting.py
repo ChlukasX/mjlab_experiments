@@ -14,6 +14,7 @@ from mjlab_piplus.common.ball_stance import (
     COM_SIGMA,
     FREE_FOOT_LIFT,
     STAND_FOOT_Z,
+    body_index,
 )
 from mjlab_piplus.common.ball_stance import ball_radii as _ball_radius
 from mjlab_piplus.common.ball_stance import com_to_ball as _com_to_ball
@@ -25,7 +26,7 @@ def foot_to_ball_top(
     """exp(-d^2/std^2) of the nearest foot's distance to the ball top point."""
     robot = env.scene[foot_cfg.name]
     ball = env.scene[ball_cfg.name]
-    foot = robot.data.body_link_pose_w[:, foot_cfg.body_ids, :3]  # [B, 2, 3]
+    foot = robot.data.body_link_pose_w[:, body_index(foot_cfg, env.device), :3]  # [B, 2, 3]
     top = ball.data.root_link_pos_w.clone()
     top[:, 2] += _ball_radius(env, ball_cfg, ball_radius)
     d2 = (foot - top.unsqueeze(1)).pow(2).sum(dim=-1).min(dim=-1).values

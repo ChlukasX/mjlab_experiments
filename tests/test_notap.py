@@ -33,7 +33,7 @@ def _rewards(task, play=False):
 def test_old_tasks_have_neither_term():
     """The default `notap=False` keeps the old reward set of every other task."""
     for task in _tasks():
-        if task.startswith(NOTAP):  # -NoTap and -MidThigh
+        if task.startswith((NOTAP, "Mjlab-Piplus-Mount-Rebase")):  # -NoTap, its descendants
             continue
         for play in (False, True):
             assert not set(NEW_TERMS) & set(_rewards(task, play)), task

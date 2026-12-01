@@ -133,11 +133,16 @@ def torque_demand(env) -> torch.Tensor:
 def ball_privileged_obs(env, ball_cfg: SceneEntityCfg) -> torch.Tensor:
     """[B, 4] exact ball radius, mass, ball friction and ground friction (critic only)."""
     model = env.sim.model
-    ball = env.scene[ball_cfg.name]
-    body_id = ball.indexing.body_ids[ball.body_names.index("ball_body")]
-    geom_id = ball.indexing.geom_ids[ball.geom_names.index("ball_geom")]
-    terrain = env.scene.terrain
-    ground_id = terrain.indexing.geom_ids[terrain.geom_names.index("terrain")]
+    ids = env.__dict__.get("_ball_privileged_ids")
+    if ids is None:  # Python ints: an index tensor makes every step wait for the GPU
+        ball = env.scene[ball_cfg.name]
+        terrain = env.scene.terrain
+        ids = env._ball_privileged_ids = (
+            int(ball.indexing.body_ids[ball.body_names.index("ball_body")]),
+            int(ball.indexing.geom_ids[ball.geom_names.index("ball_geom")]),
+            int(terrain.indexing.geom_ids[terrain.geom_names.index("terrain")]),
+        )
+    body_id, geom_id, ground_id = ids
     n = env.num_envs
     return torch.stack(
         [

@@ -10,6 +10,8 @@ another height window and a fixed radius. See AGENTS.md (rules S7 and S15) and
 docs/mount_feasibility/mount_feasibility.md.
 """
 
+from functools import lru_cache
+
 import torch
 
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -52,13 +54,36 @@ FLOOR_TOUCH_CLEARANCE = (
 )
 
 
+@lru_cache
+def const_tensor(values: tuple, device: str) -> torch.Tensor:
+    """A constant tensor, made once per device. Indexing or building it per step copies it to the
+    GPU and waits for the queued GPU work."""
+    return torch.tensor(values, device=device)
+
+
+def body_index(cfg: SceneEntityCfg, device) -> torch.Tensor | slice:
+    """The resolved body ids of `cfg` as an index tensor on `device`, made once. Indexing with the
+    list copies it to the GPU and waits for the queued GPU work at every call."""
+    if isinstance(cfg.body_ids, slice):
+        return cfg.body_ids
+    return const_tensor(tuple(int(i) for i in cfg.body_ids), str(device))
+
+
+def ball_geom_id(env, ball_cfg: SceneEntityCfg) -> int:
+    """Model id of the ball geom as a Python int (an index tensor makes the step wait for the GPU),
+    cached on the env."""
+    cache = env.__dict__.setdefault("_ball_geom_id", {})
+    if ball_cfg.name not in cache:
+        ball = env.scene[ball_cfg.name]
+        cache[ball_cfg.name] = int(ball.indexing.geom_ids[ball.geom_names.index("ball_geom")])
+    return cache[ball_cfg.name]
+
+
 def ball_radii(env, ball_cfg: SceneEntityCfg, ball_radius: float | None) -> torch.Tensor:
     """[B] ball radius: the fixed value, or each env's own (randomized) geom size."""
     if ball_radius is not None:
         return torch.full((env.num_envs,), ball_radius, device=env.device)
-    ball = env.scene[ball_cfg.name]
-    geom_id = ball.indexing.geom_ids[ball.geom_names.index("ball_geom")]
-    return env.sim.model.geom_size[:, geom_id, 0].expand(env.num_envs)
+    return env.sim.model.geom_size[:, ball_geom_id(env, ball_cfg), 0].expand(env.num_envs)
 
 
 def foot_on_ball(
@@ -72,7 +97,7 @@ def foot_on_ball(
     """
     robot = env.scene[foot_cfg.name]
     ball = env.scene[ball_cfg.name]
-    foot_pos = robot.data.body_link_pose_w[:, foot_cfg.body_ids, :3]
+    foot_pos = robot.data.body_link_pose_w[:, body_index(foot_cfg, env.device), :3]
     ball_pos = ball.data.root_link_pos_w
     radius = ball_radii(env, ball_cfg, ball_radius)
     ankle_z = ball_pos[:, 2] + radius + ON_BALL_Z_CENTER
@@ -90,9 +115,9 @@ def sole_tilt(env, foot_cfg: SceneEntityCfg, ball_cfg: SceneEntityCfg) -> torch.
     """
     robot = env.scene[foot_cfg.name]
     ball = env.scene[ball_cfg.name]
-    pose = robot.data.body_link_pose_w[:, foot_cfg.body_ids]  # [B, 2, 7]
+    pose = robot.data.body_link_pose_w[:, body_index(foot_cfg, env.device)]  # [B, 2, 7]
     foot_pos, quat = pose[..., :3], pose[..., 3:7]
-    up = torch.tensor([0.0, 0.0, 1.0], device=pose.device).expand_as(foot_pos)
+    up = const_tensor((0.0, 0.0, 1.0), str(pose.device)).expand_as(foot_pos)
     normal = quat_apply(quat, up)
     to_foot = foot_pos - ball.data.root_link_pos_w.unsqueeze(1)
     to_foot = to_foot / to_foot.norm(dim=-1, keepdim=True).clamp_min(1e-6)
@@ -101,8 +126,8 @@ def sole_tilt(env, foot_cfg: SceneEntityCfg, ball_cfg: SceneEntityCfg) -> torch.
 
 def sole_level_tilt(env, foot_cfg: SceneEntityCfg) -> torch.Tensor:
     """[B, 2] angle (rad) between each sole normal and the world vertical."""
-    quat = env.scene[foot_cfg.name].data.body_link_pose_w[:, foot_cfg.body_ids, 3:7]
-    up = torch.tensor([0.0, 0.0, 1.0], device=quat.device).expand(*quat.shape[:-1], 3)
+    quat = env.scene[foot_cfg.name].data.body_link_pose_w[:, body_index(foot_cfg, env.device), 3:7]
+    up = const_tensor((0.0, 0.0, 1.0), str(quat.device)).expand(*quat.shape[:-1], 3)
     return torch.acos(quat_apply(quat, up)[..., 2].clamp(-1.0, 1.0))
 
 
@@ -112,8 +137,8 @@ def sole_clearance(env, foot_cfg: SceneEntityCfg) -> torch.Tensor:
     The ankle link height alone is not a lift test: on tiptoe the link rises ~4.5 cm
     with the toes still on the floor (mountbalance-mix50-v1 passed the 3 cm test that way).
     """
-    pose = env.scene[foot_cfg.name].data.body_link_pose_w[:, foot_cfg.body_ids]  # [B, 2, 7]
-    corners = torch.tensor(SOLE_CORNERS, device=pose.device)  # [4, 3]
+    pose = env.scene[foot_cfg.name].data.body_link_pose_w[:, body_index(foot_cfg, env.device)]
+    corners = const_tensor(tuple(SOLE_CORNERS), str(pose.device))  # [4, 3]
     quat = pose[..., None, 3:7].expand(-1, -1, 4, -1)
     z = pose[..., None, 2] + quat_apply(quat, corners.expand_as(quat[..., :3]))[..., 2]
     return z.min(dim=-1).values

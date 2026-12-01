@@ -32,6 +32,7 @@ from mjlab_piplus.common.ball_stance import (
     COM_SIGMA,
     FREE_FOOT_LIFT,
     STAND_FOOT_Z,
+    body_index,
 )
 from mjlab_piplus.common.ball_stance import (
     COM_OVER_BALL as COM_OVER_BALL,
@@ -137,7 +138,7 @@ def foot_lift(
     """Highest foot's lift from standing height, scaled to 1 at the ball top [B]."""
     robot = env.scene[foot_cfg.name]
     ball = env.scene[ball_cfg.name]
-    foot_z = robot.data.body_link_pose_w[:, foot_cfg.body_ids, 2].max(dim=-1).values
+    foot_z = robot.data.body_link_pose_w[:, body_index(foot_cfg, env.device), 2].max(dim=-1).values
     top_z = ball.data.root_link_pos_w[:, 2] + _ball_radius(env, ball_cfg, ball_radius)
     return ((foot_z - STAND_FOOT_Z) / (top_z - STAND_FOOT_Z)).clamp(0.0, 1.0)
 

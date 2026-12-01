@@ -13,7 +13,7 @@ import torch
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse
 
-from mjlab_piplus.common.ball_stance import ON_BALL_Z_CENTER
+from mjlab_piplus.common.ball_stance import ON_BALL_Z_CENTER, body_index, const_tensor
 from mjlab_piplus.common.ball_stance import ball_radii as _ball_radius
 
 
@@ -103,13 +103,13 @@ def kinematic_ball_pos(
     modelled as the per-episode `kin_bias` of ball_pos_until_on_ball (0.03 rad over the ~0.5 m
     leg ~ 1.5 cm). Real FK if the sim2sim check shows the two differ."""
     robot = env.scene[asset_cfg.name]
-    pose = robot.data.body_link_pose_w[:, foot_cfg.body_ids]  # [B, 2, 7]
+    pose = robot.data.body_link_pose_w[:, body_index(foot_cfg, env.device)]  # [B, 2, 7]
     # Support foot: the higher one (the free foot hangs beside the ball, below the ball top).
     # Probe (nr1-up6, stance steps): right 99.3%; nearest under the base 93%, under the CoM 81%.
     foot = pose[
         torch.arange(env.num_envs, device=env.device), pose[:, :, 2].argmax(dim=-1)
     ]  # [B, 7]
-    up = torch.tensor([0.0, 0.0, 1.0], device=env.device).expand(env.num_envs, 3)
+    up = const_tensor((0.0, 0.0, 1.0), str(env.device)).expand(env.num_envs, 3)
     normal = quat_apply(foot[:, 3:7], up)
     radius = _ball_radius(env, ball_cfg, None)
     centre = foot[:, :3] - (radius + ON_BALL_Z_CENTER).unsqueeze(-1) * normal
