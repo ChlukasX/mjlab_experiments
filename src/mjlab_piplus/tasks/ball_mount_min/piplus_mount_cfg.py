@@ -54,7 +54,7 @@ from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.rl import RslRlOnPolicyRunnerCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse
 
-from mjlab_piplus.common.ball_stance import sole_clearance
+from mjlab_piplus.common.ball_stance import ball_geom_id, sole_clearance
 from mjlab_piplus.common.events import all_envs
 from mjlab_piplus.common.football import BALL_SIZES
 from mjlab_piplus.common.rewards.stance import free_foot_contact
@@ -212,8 +212,7 @@ LOAD_LEG_JOINTS = ("hip_pitch", "hip_roll", "thigh", "calf", "ankle_pitch", "ank
 def ball_contact_obs(env, ball_cfg: SceneEntityCfg) -> torch.Tensor:
     """[B, 4] stiffness, damping (the negated direct solref), torsional and rolling friction
     of the ball contact of each env (critic only)."""
-    ball = env.scene[ball_cfg.name]
-    g = ball.indexing.geom_ids[ball.geom_names.index("ball_geom")]
+    g = ball_geom_id(env, ball_cfg)
     model = env.sim.model
     n = env.num_envs
     return torch.stack(
@@ -501,8 +500,7 @@ def ball_floor_fields(env, env_ids: torch.Tensor | None) -> None:
 def ball_floor_obs(env, ball_cfg: SceneEntityCfg) -> torch.Tensor:
     """[B, 3] foot-ball sliding friction, ball-floor damping (the negated direct solref) and
     ball-floor sliding friction of each env (critic only)."""
-    ball = env.scene[ball_cfg.name]
-    g = ball.indexing.geom_ids[ball.geom_names.index("ball_geom")]
+    g = ball_geom_id(env, ball_cfg)
     p = env.sim.mj_model.pair(BALL_FLOOR_PAIR).id
     model = env.sim.model
     n = env.num_envs
@@ -565,8 +563,7 @@ def contact_levels(
         damping_lo=FOOT_BALL_DAMPING,
         damping_hi=FOOT_BALL_DAMPING,
     )
-    ball = env.scene[ball_cfg.name]
-    g = ball.indexing.geom_ids[ball.geom_names.index("ball_geom")]
+    g = ball_geom_id(env, ball_cfg)
     p = env.sim.mj_model.pair(BALL_FLOOR_PAIR).id
     model = env.sim.model
     dev = env.device

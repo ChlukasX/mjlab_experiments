@@ -45,7 +45,7 @@ from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse, quat_from_euler_xyz
 
-from mjlab_piplus.common.ball_stance import ball_radii
+from mjlab_piplus.common.ball_stance import ball_radii, const_tensor
 from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mount_contact_cfg import (
     piplus_ball_mount_contact_env_cfg,
 )
@@ -98,8 +98,9 @@ def camera_pose(
     head_yaw_link pose at head angle 0. Columns of the orientation: forward, left, up."""
     r_head = matrix_from_quat(head_pose_w[:, 3:7])
     rot = r_head @ rot_z(yaw) @ rot_y(pitch)
-    joint = head_pose_w.new_tensor(HEAD_PITCH_JOINT)
-    pos = head_pose_w[:, :3] + r_head @ joint + rot @ head_pose_w.new_tensor(CAMERA_OFFSET)
+    dev = str(head_pose_w.device)
+    joint = const_tensor(HEAD_PITCH_JOINT, dev)
+    pos = head_pose_w[:, :3] + r_head @ joint + rot @ const_tensor(CAMERA_OFFSET, dev)
     return pos, rot
 
 
@@ -107,7 +108,7 @@ def head_target(head_pose_w: torch.Tensor, target_w: torch.Tensor) -> tuple[torc
     """Head yaw and pitch [B] (rad) that point the head_pitch_link x axis at `target_w` [B, 3],
     clamped to the head mover limits."""
     r_head = matrix_from_quat(head_pose_w[:, 3:7])
-    joint = head_pose_w[:, :3] + r_head @ head_pose_w.new_tensor(HEAD_PITCH_JOINT)
+    joint = head_pose_w[:, :3] + r_head @ const_tensor(HEAD_PITCH_JOINT, str(head_pose_w.device))
     v = (r_head.transpose(1, 2) @ (target_w - joint).unsqueeze(-1)).squeeze(-1)
     yaw = torch.atan2(v[:, 1], v[:, 0]).clamp(-HEAD_YAW_LIMIT, HEAD_YAW_LIMIT)
     pitch = torch.atan2(-v[:, 2], v[:, :2].norm(dim=-1)).clamp(*HEAD_PITCH_LIMIT)
@@ -282,10 +283,11 @@ def camera_ball_estimate(env, asset_cfg: SceneEntityCfg, ball_cfg: SceneEntityCf
     frame = (t + st.phase) % st.period == 0
     new = frame & detected & ~fresh
     slot = ((t + st.phase) // st.period) % PENDING
-    ids = new.nonzero().squeeze(-1)
-    st.pend_val[ids, slot[ids]] = point[ids]
-    st.pend_due[ids, slot[ids]] = t[ids] + st.latency[ids]
-    st.pending[ids, slot[ids]] = True
+    # Masked writes, not nonzero(): nonzero waits for the queued GPU work.
+    ar = torch.arange(env.num_envs, device=env.device)
+    st.pend_val[ar, slot] = torch.where(new.unsqueeze(-1), point, st.pend_val[ar, slot])
+    st.pend_due[ar, slot] = torch.where(new, t + st.latency, st.pend_due[ar, slot])
+    st.pending[ar, slot] = st.pending[ar, slot] | new
     due = st.pending & (st.pend_due <= t.unsqueeze(-1))
     for s in range(PENDING):
         st.est_w = torch.where(due[:, s].unsqueeze(-1), st.pend_val[:, s], st.est_w)

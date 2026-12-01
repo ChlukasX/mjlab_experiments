@@ -32,7 +32,7 @@ from mjlab.tasks.velocity.mdp import illegal_contact, upright
 from mjlab.terrains import TerrainEntityCfg
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 
-from mjlab_piplus.common.ball_stance import FOOT_ON_BALL_XY_MARGIN
+from mjlab_piplus.common.ball_stance import FOOT_ON_BALL_XY_MARGIN, body_index
 from mjlab_piplus.common.balls import ball_escaped
 from mjlab_piplus.common.env_parts import (
     DECIMATION,
@@ -128,7 +128,7 @@ def foot_ball_dist_obs(env, foot_cfg: SceneEntityCfg, ball_cfg: SceneEntityCfg) 
     """XYZ offset from each foot to ball centre [B, 6]."""
     robot = env.scene[foot_cfg.name]
     ball = env.scene[ball_cfg.name]
-    foot_pos = robot.data.body_link_pose_w[:, foot_cfg.body_ids, :3]  # [B, 2, 3]
+    foot_pos = robot.data.body_link_pose_w[:, body_index(foot_cfg, env.device), :3]  # [B, 2, 3]
     diff = ball.data.root_link_pos_w.unsqueeze(1) - foot_pos
     return diff.flatten(start_dim=1)
 
