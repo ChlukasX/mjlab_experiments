@@ -396,3 +396,65 @@ def test_swing_speed_is_the_squared_excess_of_the_higher_foot_before_the_latch()
     with mock.patch.object(pm, "sole_clearance", return_value=clear):
         out = pm.swing_speed(env, feet, cap=0.5)
     assert torch.allclose(out, torch.tensor([1.0, 0.0, 0.0]))
+
+
+HCM_SAFE = "Mjlab-Piplus-Mount-Rebase-HcmSafe"
+
+
+@pytest.mark.parametrize("play", [False, True])
+def test_hcm_safe_flags(play: bool) -> None:
+    from mjlab.tasks.registry import load_env_cfg
+
+    import mjlab_piplus.tasks  # noqa: F401
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    ll = load_env_cfg(LOAD_LATCH, play=play)
+    hs = load_env_cfg(HCM_SAFE, play=play)
+    for group in ("actor", "critic"):
+        assert list(hs.observations[group].terms) == list(ll.observations[group].terms)
+    assert list(hs.rewards) == list(ll.rewards)
+    assert list(hs.terminations) == [*ll.terminations, "hcm_fall"]
+    assert hs.terminations["hcm_fall"].func is pm.hcm_fall_termination
+    assert hs.events["leg_damping"].params["ranges"] == pm.WIDE_DAMPING_RANGE
+    assert hs.events["leg_friction"].params["ranges"] == pm.WIDE_FRICTION_RANGE
+    lags = {
+        (a.delay_min_lag, a.delay_max_lag)
+        for a in hs.scene.entities["robot"].articulation.actuators
+    }
+    assert all(lo == 0 for lo, _ in lags)
+    if play:
+        assert "hcm_scale" not in (hs.curriculum or {})
+    else:
+        assert "lag_cap" not in hs.curriculum and "lag_range" in hs.curriculum
+        assert hs.curriculum["hcm_scale"].params["start"] == pm.HCM_START_SCALE
+
+
+def test_hcm_falling_is_the_rule_of_the_hcm() -> None:
+    """Per axis: rotating away from upright faster than 4 rad/s x (40 deg - |angle|) / 40 deg."""
+    import math
+    from types import SimpleNamespace
+
+    import torch
+
+    from mjlab_piplus.tasks.ball_mount_min import piplus_mount_cfg as pm
+
+    def env_with(roll_deg: float, pitch_deg: float, wx: float, wy: float):
+        r, p = math.radians(roll_deg), math.radians(pitch_deg)
+        # roll = asin(-g_y), pitch = asin(g_x)
+        g = torch.tensor(
+            [[math.sin(p), -math.sin(r), -math.sqrt(1 - math.sin(p) ** 2 - math.sin(r) ** 2)]]
+        )
+        w = torch.tensor([[wx, wy, 0.0]])
+        data = SimpleNamespace(projected_gravity_b=g, root_link_ang_vel_b=w)
+        return SimpleNamespace(scene={"robot": SimpleNamespace(data=data)})
+
+    # 20 deg roll: limit 2 rad/s
+    assert pm.hcm_falling(env_with(20, 0, 2.1, 0))[0]  # away, above the limit
+    assert not pm.hcm_falling(env_with(20, 0, 1.9, 0))[0]  # away, below
+    assert not pm.hcm_falling(env_with(20, 0, -3.0, 0))[0]  # fast, but back toward upright
+    assert not pm.hcm_falling(env_with(20, 0, 2.1, 0), scale=2.0)[0]  # relaxed limit 4 rad/s
+    # pitch: 30 deg, limit 1 rad/s
+    assert pm.hcm_falling(env_with(0, -30, 0, -1.1))[0]
+    assert not pm.hcm_falling(env_with(0, -30, 0, 1.1))[0]
+    # past 40 deg any rate fires, also toward upright
+    assert pm.hcm_falling(env_with(0, 45, 0, -0.1))[0]

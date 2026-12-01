@@ -73,7 +73,7 @@ Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone. The
 
 ## Registered Tasks
 
-One task ID per row (68 tasks). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
+One task ID per row (69 tasks). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
 
 | Task ID | Description |
 |---|---|
@@ -145,6 +145,7 @@ One task ID per row (68 tasks). The index in `docs/README.md` maps each experime
 | `Mjlab-Piplus-Mount-Rebase-ContactCurr-Accel` | Adds `Accel` |
 | `Mjlab-Piplus-Mount-Rebase-LoadLatch` | Adds `LoadLatch` to `-ContactCurr-Accel` |
 | `Mjlab-Piplus-Mount-Rebase-SlowMount` | Adds `SlowMount` to `-LoadLatch` |
+| `Mjlab-Piplus-Mount-Rebase-HcmSafe` | Adds `HcmSafe` to `-LoadLatch` (not to `SlowMount`) |
 
 Flag legend:
 
@@ -184,6 +185,7 @@ Flag legend:
 - `Accel` (`Mount-Rebase` family): actor term `base_lin_acc` after `ball_pos`: the specific force of the IMU (accelerometer, with gravity) in the base frame, mean over the control step (change of the base velocity over the step), m/s², uniform noise ±0.5 m/s². Actor input 1035 to 1080. The critic, the rewards, and the curriculum are the same as in `-ContactCurr`.
 - `LoadLatch` (`Mount-Rebase` family): the on-ball latch of `ball_pos` also needs load on the higher foot: for 3 control steps in a row the sole gap is above 0.12 m, the torso is upright, and the static foot force of the higher leg (J^T F = g(q) − τ from the 6 leg joint torques, nominal masses, motor torque with a scale 1 ± 0.2 per motor and episode and a noise ± 1 N m per step) is above 0.6 of the robot weight. Training and play. The observations, the rewards, the curriculum, and the network are the same as in `-ContactCurr-Accel`.
 - `SlowMount` (`Mount-Rebase` family): before the on-ball latch, reward `swing_speed` (weight −8) penalizes the world speed of the higher foot above 0.5 m/s, squared. The latch, the observations, the curriculum, and the network are the same as in `-LoadLatch`.
+- `HcmSafe` (`Mount-Rebase` family): termination `hcm_fall`, the fall rule of the robot's HCM (per axis, fused roll and pitch against the gyro of the axis: rotating away from upright faster than 4 rad/s × (40° − |angle|) / 40°, or past 40°, for 2 control steps); in training the curriculum term `hcm_scale` relaxes the gyro limit by 3 until the final stage and ramps it to 1 over 4000 iterations. Loop latency 0-25 ms (curriculum term `lag_range`), leg damping 0-0.8 N m s/rad, frictionloss 0-0.5 N m. The observations, the rewards, the latch, and the network are the same as in `-LoadLatch`.
 
 ## Architecture
 
@@ -213,7 +215,7 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `src/mjlab_piplus/tasks/ball/`, `ball_arms/`, `ball_small/` | Balance on a ball: large ball, large ball with arms, football (`ball_small` is the base of the later ball families) |
 | `src/mjlab_piplus/tasks/ball_mount/` | `piplus_ball_mount_env_cfg.py`: Mount and Balance-Size1 tasks and the shared reward and observation functions. `piplus_ball_mountbalance_env_cfg.py`: one policy for mount and balance. `events.py`: reset and randomization events, viewer spawn-mode dropdown |
 | `src/mjlab_piplus/tasks/ball_mount_curriculum/` | `MountCurr` tasks: ball lock and potential-based reward |
-| `src/mjlab_piplus/tasks/ball_mount_min/` | `piplus_ball_mountmin_env_cfg.py`: the `MountMin` family with its feature flags. `piplus_ball_mount_curriculum_cfg.py`: the staged curriculum. `piplus_ball_mount_selfcontact_cfg.py`: the `LegGap` task (leg-to-leg distance penalty). `piplus_ball_mount_imunoise_cfg.py`: the `ImuNoise` task (lower IMU noise on the `LegGap` task). `piplus_ball_mount_taplimit_cfg.py`: the `TapLimit` task (tap-budget termination on the `LegGap` task). `piplus_ball_mount_actfit_cfg.py`: the `ActFit` task (fitted actuator dynamics and latency on the `LegGap` task). `piplus_ball_mount_comcenter_cfg.py`: the `ComCenter` task (CoM rewards and stance gate on the `ActFit` task). `piplus_ball_mount_robotfit_cfg.py`: the `RobotFit` task (DC-motor leg actuators and stack arm geometry on the `ComCenter` task). `piplus_ball_mount_kinlatch_cfg.py`: the `KinLatch` task (on-ball latch on the sole gap, on the `RobotFit` task). `piplus_ball_mount_contact_cfg.py`: the `Contact` task (ball contact of the Bit-Bots simulation, on the `KinLatch` task). `piplus_ball_mount_camera_cfg.py`: the `Camera` task (camera pipeline model for the ball input, on the `Contact` task). `piplus_ball_mount_contactgate_cfg.py`: the `CGate` task (damping and rolling friction of the ball contact on a stance gate, on the `Camera` task). `piplus_mount_cfg.py`: the `Mount-Rebase` family (the `CGate` config in one flat factory, flags `contact_critic`, `actor_history`, `contact_curriculum`, `imu_accel`, `load_latch` and `slow_mount`). `__init__.py`: the variant tables (`VARIANTS` for `MountMin`, `CURRICULUM_VARIANTS` for the curriculum, `REBASE_VARIANTS` for `Mount-Rebase`) |
+| `src/mjlab_piplus/tasks/ball_mount_min/` | `piplus_ball_mountmin_env_cfg.py`: the `MountMin` family with its feature flags. `piplus_ball_mount_curriculum_cfg.py`: the staged curriculum. `piplus_ball_mount_selfcontact_cfg.py`: the `LegGap` task (leg-to-leg distance penalty). `piplus_ball_mount_imunoise_cfg.py`: the `ImuNoise` task (lower IMU noise on the `LegGap` task). `piplus_ball_mount_taplimit_cfg.py`: the `TapLimit` task (tap-budget termination on the `LegGap` task). `piplus_ball_mount_actfit_cfg.py`: the `ActFit` task (fitted actuator dynamics and latency on the `LegGap` task). `piplus_ball_mount_comcenter_cfg.py`: the `ComCenter` task (CoM rewards and stance gate on the `ActFit` task). `piplus_ball_mount_robotfit_cfg.py`: the `RobotFit` task (DC-motor leg actuators and stack arm geometry on the `ComCenter` task). `piplus_ball_mount_kinlatch_cfg.py`: the `KinLatch` task (on-ball latch on the sole gap, on the `RobotFit` task). `piplus_ball_mount_contact_cfg.py`: the `Contact` task (ball contact of the Bit-Bots simulation, on the `KinLatch` task). `piplus_ball_mount_camera_cfg.py`: the `Camera` task (camera pipeline model for the ball input, on the `Contact` task). `piplus_ball_mount_contactgate_cfg.py`: the `CGate` task (damping and rolling friction of the ball contact on a stance gate, on the `Camera` task). `piplus_mount_cfg.py`: the `Mount-Rebase` family (the `CGate` config in one flat factory, flags `contact_critic`, `actor_history`, `contact_curriculum`, `imu_accel`, `load_latch`, `slow_mount`, `hcm_fall` and `wide_dynamics`). `__init__.py`: the variant tables (`VARIANTS` for `MountMin`, `CURRICULUM_VARIANTS` for the curriculum, `REBASE_VARIANTS` for `Mount-Rebase`) |
 | `src/mjlab_piplus/tasks/ball_balance_from_mount/` | Balance from recorded hand-off states |
 | `scripts/train.sh` | Launch training with wandb: task menu from the live registry, `--name` (required), `--fg`, `--cpu`. Each run starts detached in its own tmux session `train-<name>` on the tmux server `-L mjlab` |
 | `scripts/eval_policy.py` | Evaluate a checkpoint by ball size and spawn mode. Flags `--probe`, `--audit`, `--gait` and others. `scripts/eval_mountbalance.py` is a shim that runs it (run logs and docs cite the old name) |
@@ -224,7 +226,7 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `scripts/make_padded_init.py` | Pads a critic with zero-weight columns for a warm start; `--actor-history` also grows the actor history; `--actor-append` appends an actor term |
 | `scripts/export_mount.py`, `scripts/sim2sim_onnx.py` | ONNX export of a mount policy and its simulation check. Parked: they need the local, untracked `deploy/bitbots/` files |
 | `tests/test_tasks.py`, `tests/test_docs.py`, `tests/test_cli.py`, `tests/test_naming.py` | Checks for the `mjx` command line, `scripts/train.sh`, `log_group()`, the task registry, the task fingerprints, the key order of the task configs, this task table, the experiment index, and the links in tracked markdown files |
-| `tests/test_mount_rebase.py` | `Mount-Rebase` equals `-CGate` (normalized configs, key order); the flags of the family; `scripts/make_padded_init.py --actor-history` and `--actor-append` keep the actions; the `base_lin_acc` term; the static foot force of `LoadLatch` against MuJoCo; the `swing_speed` reward of `SlowMount` |
+| `tests/test_mount_rebase.py` | `Mount-Rebase` equals `-CGate` (normalized configs, key order); the flags of the family; `scripts/make_padded_init.py --actor-history` and `--actor-append` keep the actions; the `base_lin_acc` term; the static foot force of `LoadLatch` against MuJoCo; the `swing_speed` reward of `SlowMount`; the HCM fall rule of `HcmSafe` |
 | `tests/test_imports.py`, `tests/test_ball_stance.py` | `test_imports.py` fails on an import of a private name (leading underscore) from a module of another task package, and when `import mjlab_piplus.common.rewards` in a fresh interpreter does not register the tasks. `test_ball_stance.py` checks that every old name in the task modules is the object in `common/`, and that the docstring of `common/rewards/` lists every reward |
 | `docs/README.md` | Experiment index and conventions |
 | `docs/<experiment>/` | Design doc and run log of one experiment |
@@ -247,7 +249,7 @@ Task modules import from each other. `ball_mount` imports `ball_small`. `ball_mo
 
 **Platform task:** the details (geometry, motion, rewards, events, sim sizes) are in [docs/platform/platform.md](docs/platform/platform.md).
 
-**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 68 tasks.
+**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 69 tasks.
 
 ## Documentation standard
 

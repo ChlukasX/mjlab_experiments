@@ -28,6 +28,11 @@ Flags:
 - `slow_mount` (docs/mount_slow_swing; needs `load_latch`): before the latch, reward `swing_speed`
   penalizes the speed of the higher foot above SWING_SPEED_CAP. The latch is the one of
   `load_latch`.
+- `hcm_fall` (docs/mount_hcm_safe): termination `hcm_fall` (`hcm_fall_termination`), the fall rule of the robot's HCM
+  (`hcm_falling`); in training the curriculum term `hcm_scale` relaxes its gyro limit by
+  HCM_START_SCALE until the final stage and ramps it to 1 over HCM_RAMP_ITERS iterations.
+- `wide_dynamics` (docs/mount_hcm_safe): loop latency 0 to LAG_FIT[1] physics steps instead of
+  LAG_FIT, leg joint damping WIDE_DAMPING_RANGE and frictionloss WIDE_FRICTION_RANGE.
 """
 
 import math
@@ -45,6 +50,7 @@ from mjlab.managers.event_manager import EventTermCfg, requires_model_fields
 from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.rl import RslRlOnPolicyRunnerCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse
 
@@ -143,6 +149,7 @@ from mjlab_piplus.tasks.ball_mount_min.piplus_ball_mountmin_env_cfg import (
     ON_BALL_BASE_HEIGHT,
     ankle_roll_excess,
     piplus_ball_mountmin_env_cfg,
+    set_lag,
     support_foot_heading,
 )
 
@@ -187,6 +194,18 @@ SWING_SPEED_CAP = 0.5  # m/s, higher foot speed (world) that costs nothing befor
 SWING_SPEED_WEIGHT = -8.0  # per (m/s)^2 above the cap
 # The latch stays the one of -LoadLatch: a speed condition relative to the base, a longer run of
 # loaded steps, and a mean of the load over steps were all worse (docs/mount_slow_swing log).
+# -HcmSafe (docs/mount_hcm_safe). The fall rule of the Mini Pi+ HCM (bitbots_hcm
+# decisions/falling.py, hcm_piplus.yaml): per axis, fused roll and pitch against the gyro of the
+# same axis; an axis falls when it rotates away from upright (or is past the angle limit) faster
+# than HCM_GYRO_LIMIT x (limit - |angle|) / limit; a fall when that holds for 40 ms.
+HCM_GYRO_LIMIT = 4.0  # rad/s at upright
+HCM_ANGLE_LIMIT = math.radians(40.0)
+HCM_HOLD_STEPS = 2  # control steps of 20 ms: 40 ms without a stable sample
+HCM_START_SCALE = 3.0  # gyro limit factor until the final stage (sw2 mounts reached 5-7.5 rad/s)
+HCM_RAMP_ITERS = 4000  # iterations of the final stage from HCM_START_SCALE to 1
+# The Bit-Bots simulation has damping 0.8 and frictionloss 0; the rosbag fit 0-0.1 and 0.2-0.5.
+WIDE_DAMPING_RANGE = (0.0, 0.8)  # N m s/rad
+WIDE_FRICTION_RANGE = (0.0, 0.5)  # N m
 LOAD_LEG_JOINTS = ("hip_pitch", "hip_roll", "thigh", "calf", "ankle_pitch", "ankle_roll")
 
 
@@ -407,6 +426,56 @@ def ball_pos_load_latch(
     )
 
 
+def hcm_falling(env, scale: float = 1.0) -> torch.Tensor:
+    """[B] bool: the HCM fall rule fires on roll or pitch at this step. Fused angles from the
+    gravity vector in the base frame (roll = asin(-g_y), pitch = asin(g_x)), gyro x and y of the
+    base; an axis fires when |gyro| > scale x HCM_GYRO_LIMIT x max(limit - |angle|, 0) / limit
+    while it rotates away from upright or is past HCM_ANGLE_LIMIT."""
+    data = env.scene["robot"].data
+    g = data.projected_gravity_b
+    angle = torch.stack([torch.asin((-g[:, 1]).clamp(-1, 1)), torch.asin(g[:, 0].clamp(-1, 1))], 1)
+    rate = data.root_link_ang_vel_b[:, :2]
+    away = angle * rate > 0
+    over = angle.abs() > HCM_ANGLE_LIMIT
+    room = torch.clamp((HCM_ANGLE_LIMIT - angle.abs()) / HCM_ANGLE_LIMIT, min=0.0)
+    return ((away | over) & (rate.abs() > scale * HCM_GYRO_LIMIT * room)).any(dim=1)
+
+
+def hcm_fall_termination(env, hold_steps: int) -> torch.Tensor:
+    """[B] termination: `hcm_falling` (gyro limit scaled by the curriculum, 1 without it) at
+    `hold_steps` control steps in a row."""
+    fire = hcm_falling(env, getattr(env, "_hcm_scale", 1.0))
+    run = getattr(env, "_hcm_run", torch.zeros(env.num_envs, device=env.device))
+    run = torch.where(fire & (env.episode_length_buf > 0), run + 1, torch.zeros_like(run))
+    env._hcm_run = run
+    return run >= hold_steps
+
+
+def hcm_scale_curriculum(env, env_ids, start: float, ramp_iters: float) -> dict[str, torch.Tensor]:
+    """Gyro limit factor of `hcm_fall`: `start` until the final stage of `stage_curriculum`, then
+    linear to 1 over `ramp_iters` iterations. Runs after "stage"."""
+    stage_t0 = getattr(env, "_cur_t0", None)
+    if getattr(env, "_cur_stage", 0) < FINAL_STAGE or stage_t0 is None:
+        scale = start
+    else:
+        f = min((env.common_step_counter - stage_t0) / STEPS_PER_ITER / ramp_iters, 1.0)
+        scale = start + f * (1.0 - start)
+    env._hcm_scale = scale
+    return {"hcm_scale": torch.tensor(scale)}
+
+
+def lag_range(env, env_ids, lo: int, hi: int) -> dict[str, torch.Tensor]:
+    """Lag range of the actuators: from `lo` to the lag that the stage curriculum set, capped at
+    `hi` physics steps. Runs after "stage" (as `lag_cap`)."""
+    for act in env.scene["robot"].actuators:
+        buf = getattr(act, "_delay_buffer", None)
+        if buf is not None:
+            top = min(buf.max_lag, hi)
+            set_lag(env, lo, top)
+            return {"lag_min": torch.tensor(float(lo)), "lag_max": torch.tensor(float(top))}
+    return {}
+
+
 def ball_floor_spec(spec: mujoco.MjSpec) -> None:
     """Scene spec: replace the dynamic ball-floor contact with the explicit pair BALL_FLOOR_PAIR
     (condim 6, direct solref, the values of the simulation). Explicit pairs ignore excludes."""
@@ -547,6 +616,8 @@ def piplus_mount_env_cfg(
     imu_accel: bool = False,
     load_latch: bool = False,
     slow_mount: bool = False,
+    hcm_fall: bool = False,
+    wide_dynamics: bool = False,
 ) -> ManagerBasedRlEnvCfg:
     """Mount task with everything of `-CGate`; flags in the module docstring."""
     feet = SceneEntityCfg("robot", body_names=_FEET)
@@ -760,6 +831,32 @@ def piplus_mount_env_cfg(
             weight=SWING_SPEED_WEIGHT,
             params={"feet": SceneEntityCfg("robot", body_names=_FEET), "cap": SWING_SPEED_CAP},
         )
+    if hcm_fall:
+        cfg.terminations["hcm_fall"] = TerminationTermCfg(
+            func=hcm_fall_termination, params={"hold_steps": HCM_HOLD_STEPS}
+        )
+        if not play:
+            cfg.curriculum["hcm_scale"] = CurriculumTermCfg(
+                func=hcm_scale_curriculum,
+                params={"start": HCM_START_SCALE, "ramp_iters": HCM_RAMP_ITERS},
+            )
+    if wide_dynamics:
+        cfg.events["leg_damping"].params["ranges"] = WIDE_DAMPING_RANGE
+        cfg.events["leg_friction"].params["ranges"] = WIDE_FRICTION_RANGE
+        robot = cfg.scene.entities["robot"]
+        if play:
+            robot.articulation = replace(
+                robot.articulation,
+                actuators=tuple(
+                    replace(a, delay_min_lag=0, delay_max_lag=LAG_FIT[1])
+                    for a in robot.articulation.actuators
+                ),
+            )
+        else:
+            cfg.curriculum.pop("lag_cap")
+            cfg.curriculum["lag_range"] = CurriculumTermCfg(
+                func=lag_range, params={"lo": 0, "hi": LAG_FIT[1]}
+            )
     return cfg
 
 

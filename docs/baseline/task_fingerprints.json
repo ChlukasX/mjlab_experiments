@@ -316,6 +316,11 @@
    "play": "2c6c95751146207786aeb0950434dc6dbbce358d3be2cfd011a6dfbf549801ef",
    "rl": "bc8f17f5836e43f84780c9b245ffd18481805bd8a03372a10f8a841e7d9a53bf"
   },
+  "Mjlab-Piplus-Mount-Rebase-HcmSafe": {
+   "env": "8bf4a583b0e2c0554bd349296e50bfa172f5ac7e0fba6ed501b902bce0ac7824",
+   "play": "ab1748c69e9493a6cdc34632e1325ede43e4e3d549267889211644be9e229f8e",
+   "rl": "ccc6e13a1badad6647837d49fae90fc6c367c53010cae8f0e41b63604bcfd8cd"
+  },
   "Mjlab-Piplus-Mount-Rebase-LoadLatch": {
    "env": "9ee42af3640bf111b088e1eb09755d48bf7cd03e9d6a8803bff22ad2b415e964",
    "play": "6edb6f821013e2a2d535b06b8718bb7e602f4d2132f855fdf80f98caf8d372cd",

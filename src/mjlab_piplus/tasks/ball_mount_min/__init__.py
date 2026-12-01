@@ -167,6 +167,16 @@ REBASE_VARIANTS = {
         load_latch=True,
         slow_mount=True,
     ),
+    # docs/mount_hcm_safe: the HCM fall rule and wider dynamics on -LoadLatch (cold start).
+    "-HcmSafe": dict(
+        contact_critic=True,
+        actor_history=15,
+        contact_curriculum=True,
+        imu_accel=True,
+        load_latch=True,
+        hcm_fall=True,
+        wide_dynamics=True,
+    ),
 }
 
 for suffix, flags in REBASE_VARIANTS.items():
