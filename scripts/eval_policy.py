@@ -231,6 +231,40 @@ parser.add_argument(
     "load-confirmed latches (sole gap and upright and signal > t for 3 steps)",
 )
 parser.add_argument(
+    "--leg-dynamics",
+    type=float,
+    nargs=3,
+    default=None,
+    metavar=("DAMPING", "FRICTIONLOSS", "ARMATURE"),
+    help="tasks with the startup events leg_damping, leg_friction, hip_armature, distal_armature "
+    "(-ActFit and later): the same leg joint damping (N m s/rad), frictionloss (N m) and armature "
+    "(kg m^2) in every env, e.g. the Bit-Bots simulation: 0.8 0 0.01316",
+)
+parser.add_argument(
+    "--physics",
+    nargs=4,
+    default=None,
+    metavar=("TIMESTEP", "ITERATIONS", "LS_ITERATIONS", "INTEGRATOR"),
+    help="simulation step (s; the decimation keeps the control step), solver iterations, line "
+    "search iterations, integrator (euler, implicitfast, ...), e.g. the Bit-Bots simulation: "
+    "0.002 3 5 euler",
+)
+parser.add_argument(
+    "--flat-motor",
+    action="store_true",
+    help="DC-motor leg actuators (-RobotFit and later) without the torque-speed curve: the effort "
+    "limit at every joint speed, like a MuJoCo position actuator with a force range",
+)
+parser.add_argument(
+    "--latency-steps",
+    type=int,
+    nargs=2,
+    default=None,
+    metavar=("MIN", "MAX"),
+    help="loop latency of all actuators in physics steps (training: 2 5 = 10-25 ms at 0.005 s); "
+    "0 0: no latency",
+)
+parser.add_argument(
     "--load-torque-error",
     type=float,
     nargs=2,
@@ -246,6 +280,42 @@ cfg = load_env_cfg(args.task, play=True)
 cfg.scene.num_envs = args.num_envs
 cfg.seed = args.seed
 cfg.episode_length_s = 20.0  # one finite episode per env
+if args.physics is not None:
+    control_dt = cfg.sim.mujoco.timestep * cfg.decimation
+    cfg.sim.mujoco.timestep = float(args.physics[0])
+    cfg.decimation = round(control_dt / cfg.sim.mujoco.timestep)
+    assert abs(cfg.decimation * cfg.sim.mujoco.timestep - control_dt) < 1e-9, "control step changes"
+    cfg.sim.mujoco.iterations = int(args.physics[1])
+    cfg.sim.mujoco.ls_iterations = int(args.physics[2])
+    cfg.sim.mujoco.integrator = args.physics[3]
+    for sensor in cfg.scene.sensors:  # contact histories cover the whole control step again
+        if getattr(sensor, "history_length", 0) == round(control_dt / 0.005):
+            sensor.history_length = cfg.decimation
+if args.flat_motor or args.latency_steps is not None:
+    from dataclasses import replace as _replace
+
+    from mjlab.actuator.dc_actuator import DcMotorActuatorCfg
+
+    art = cfg.scene.entities["robot"].articulation
+    acts = []
+    for a in art.actuators:
+        if args.flat_motor and isinstance(a, DcMotorActuatorCfg):
+            a = _replace(a, velocity_limit=1e6)
+        if args.latency_steps is not None:
+            a = _replace(
+                a, delay_min_lag=args.latency_steps[0], delay_max_lag=args.latency_steps[1]
+            )
+        acts.append(a)
+    assert not args.flat_motor or any(isinstance(a, DcMotorActuatorCfg) for a in acts)
+    cfg.scene.entities["robot"].articulation = _replace(art, actuators=tuple(acts))
+if args.leg_dynamics is not None:
+    for name, v in zip(
+        ("leg_damping", "leg_friction", "hip_armature", "distal_armature"),
+        (args.leg_dynamics[0], args.leg_dynamics[1], args.leg_dynamics[2], args.leg_dynamics[2]),
+        strict=True,
+    ):
+        assert name in cfg.events, f"--leg-dynamics needs the startup event {name}"
+        cfg.events[name].params["ranges"] = (v, v)
 if args.ball_obs_freeze is not None:
     term = cfg.observations["actor"].terms["ball_pos"]
     live = term.func
@@ -504,8 +574,18 @@ if args.load_probe:
             "vz",
             "lsum",
             "vrel",
+            "low_clear",
         )
     }
+    # Both feet off the floor before the latch: the run of steps with the lower sole > 1 cm up.
+    air_run = torch.zeros(u.num_envs, device=dev)
+    air_max = torch.zeros(u.num_envs, device=dev)
+    # Peaks for a fall detector like the HCM of the robot: base roll/pitch rate (gyro x, y) and tilt,
+    # over the mount (from the start to 0.5 s after the task latch) and over the whole episode.
+    gyro_mount = torch.zeros(u.num_envs, device=dev)
+    tilt_mount = torch.zeros(u.num_envs, device=dev)
+    gyro_all = torch.zeros(u.num_envs, device=dev)
+    tilt_all = torch.zeros(u.num_envs, device=dev)
     from mjlab_piplus.tasks.ball_mount_min.piplus_mount_cfg import foot_load, foot_speed_rel_base
 
     fire_v = torch.full(
@@ -710,6 +790,7 @@ for step in range(n_steps):
             ("vz", vh[:, 2]),
             ("lsum", lsum),
             ("vrel", foot_speed_rel_base(u, foot_cfg)[ar, hi_i]),
+            ("low_clear", clear.min(dim=-1).values),
         ):
             lp[k].append(v[alive])
         fresh = u.episode_length_buf == 0
@@ -719,6 +800,16 @@ for step in range(n_steps):
         nb = alive & (base_fire < 0) & latched
         base_fire[nb], base_force[nb] = step, f[nb]
         fire_v[nb] = vh.norm(dim=-1)[nb]
+        gxy = robot.data.root_link_ang_vel_b[:, :2].norm(dim=-1)
+        tilt = torch.acos((-robot.data.projected_gravity_b[:, 2]).clamp(-1, 1)).rad2deg()
+        in_mount = alive & ((base_fire < 0) | (step - base_fire <= int(0.5 / u.step_dt)))
+        gyro_mount = torch.where(in_mount, torch.maximum(gyro_mount, gxy), gyro_mount)
+        tilt_mount = torch.where(in_mount, torch.maximum(tilt_mount, tilt), tilt_mount)
+        gyro_all = torch.where(alive, torch.maximum(gyro_all, gxy), gyro_all)
+        tilt_all = torch.where(alive, torch.maximum(tilt_all, tilt), tilt_all)
+        airborne = alive & ~latched & (clear.min(dim=-1).values > 0.01)
+        air_run = torch.where(airborne, air_run + 1, torch.zeros_like(air_run))
+        air_max = torch.maximum(air_max, air_run)
         lh = foot_load(u, foot_cfg, 0.2, 1.0).gather(1, hi_i.unsqueeze(1))[:, 0]
         load_hist = torch.where(
             fresh.unsqueeze(1), torch.zeros_like(load_hist), load_hist.roll(1, 1)
@@ -991,10 +1082,30 @@ if args.load_probe:
             qz = torch.quantile(cat["vz"][m][:200000], qs).tolist()
             ql = torch.quantile(cat["lsum"][m][:200000], qs).tolist()
             qr = torch.quantile(cat["vrel"][m][:200000], qs).tolist()
+            lc = cat["low_clear"][m]
+            print(
+                f"  {nm:<18} lower sole above the floor: > 1 cm {(lc > 0.01).float().mean().item():.1%}, "
+                f"p95 {torch.quantile(lc[:200000], 0.95).item() * 100:.1f} cm"
+            )
             print(
                 f"  {nm:<18} |v| p5/50/95 {qv[0]:.2f}/{qv[1]:.2f}/{qv[2]:.2f}  vz {qz[0]:+.2f}/{qz[1]:+.2f}/{qz[2]:+.2f}  "
                 f"load sum {ql[0]:+.2f}/{ql[1]:+.2f}/{ql[2]:+.2f}"
                 f"  |v rel base| {qr[0]:.2f}/{qr[1]:.2f}/{qr[2]:.2f}"
+            )
+    print(
+        f"  both feet off the floor before the latch (> 1 cm): in {(air_max >= 1).float().mean().item():.0%} of the envs; "
+        f"for >= 3 steps in {(air_max >= 3).float().mean().item():.0%}; longest {air_max.max().item() * u.step_dt * 1000:.0f} ms"
+    )
+    for lab, m in (("success", success), ("failed", ~success)):
+        if not m.any():
+            continue
+        for wname, g, t in (("mount", gyro_mount, tilt_mount), ("episode", gyro_all, tilt_all)):
+            qg = torch.quantile(g[m], qs).tolist()
+            qt = torch.quantile(t[m], qs).tolist()
+            print(
+                f"  peak per env, {lab:<7} {wname:<7}: gyro xy p5/50/95 {qg[0]:.1f}/{qg[1]:.1f}/{qg[2]:.1f} rad/s "
+                f"(> 4: {(g[m] > 4).float().mean().item():.0%}), tilt p5/50/95 {qt[0]:.0f}/{qt[1]:.0f}/{qt[2]:.0f} deg "
+                f"(> 40: {(t[m] > 40).float().mean().item():.0%})"
             )
     fv = fire_v[~fire_v.isnan()]
     if len(fv):
