@@ -43,6 +43,10 @@ def test_index_status_values_are_valid():
 def test_index_code_packages_exist():
     packages = {p.name for p in (REPO / "src" / "mjlab_piplus" / "tasks").iterdir() if p.is_dir()}
     packages.add("robot")
+    # Robot packages under src/ besides mjlab_piplus (docs/README.md, column `Code package`).
+    packages |= {
+        p.name for p in (REPO / "src").iterdir() if p.is_dir() and p.name != "mjlab_piplus"
+    }
     for cells in index_rows():
         if cells[3] == "—":
             continue

@@ -76,3 +76,16 @@ def test_importing_common_first_registers_the_tasks() -> None:
     assert "circular" not in run.stdout + run.stderr, run.stderr[-600:]
     assert run.returncode == 0, run.stderr[-600:]
     assert run.stdout.strip().splitlines()[-1] == "True"
+
+
+def test_sprout_package_is_decoupled() -> None:
+    """`mjlab_sprout` imports nothing from `mjlab_piplus`."""
+    for path in sorted((ROOT / "src" / "mjlab_sprout").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            else:
+                continue
+            assert not any(n.startswith("mjlab_piplus") for n in names), path

@@ -826,5 +826,29 @@
   "commands": [],
   "curriculum": [],
   "entities": ["robot"]
+ },
+ "Mjlab-Sprout-Locomotion-Velocity": {
+  "observations": ["actor", "critic"],
+  "observations.actor": ["velocity_commands", "base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "actions"],
+  "observations.critic": ["velocity_commands", "base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "actions", "base_lin_vel"],
+  "actions": ["joint_pos"],
+  "rewards": ["track_lin_vel_xy_exp", "track_ang_vel_z_exp", "feet_air_time", "dof_torques_l2", "dof_acc_l2", "action_rate_l2", "dof_pos_limits", "hip_deviation_l1", "tight_deviation_l1", "loose_deviation_l1", "flat_orientation_l2", "ang_vel_xy_l2", "alive", "termination_penalty"],
+  "terminations": ["time_out", "base_contact"],
+  "events": ["reset_scene_to_default", "reset_base", "push"],
+  "commands": ["base_velocity"],
+  "curriculum": [],
+  "entities": ["robot"]
+ },
+ "Mjlab-Sprout-Stand-Upright": {
+  "observations": ["actor", "critic"],
+  "observations.actor": ["base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "actions"],
+  "observations.critic": ["base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "actions", "base_lin_vel"],
+  "actions": ["joint_pos"],
+  "rewards": ["dof_torques_l2", "dof_acc_l2", "action_rate_l2", "dof_pos_limits", "hip_deviation_l1", "tight_deviation_l1", "loose_deviation_l1", "flat_orientation_l2", "ang_vel_xy_l2", "alive", "termination_penalty"],
+  "terminations": ["time_out", "base_contact"],
+  "events": ["reset_scene_to_default", "reset_base", "push"],
+  "commands": [],
+  "curriculum": [],
+  "entities": ["robot"]
  }
 }

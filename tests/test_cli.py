@@ -25,7 +25,7 @@ def test_task_list_is_the_sorted_live_registry(tasks):
     from mjlab.tasks.registry import list_tasks
 
     assert tasks == sorted(tasks)
-    assert tasks == [t for t in list_tasks() if t.startswith("Mjlab-Piplus-")]
+    assert tasks == [t for t in list_tasks() if t.startswith(("Mjlab-Piplus-", "Mjlab-Sprout-"))]
     assert len(tasks) > 26  # the old hard-coded list had 26 tasks
     assert "Mjlab-Piplus-Ball-MountMin-Curriculum-FullThigh-Ramp-Excess" in tasks
 

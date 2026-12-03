@@ -345,6 +345,16 @@
    "env": "0ba6bb5ee40f6ff628692049ad8a34468b1a3fe9a18b6cebfa95f7bb91d27e46",
    "play": "618f4e6075d940f2949c3a4009f70814dfeedb7f4d1610fe558dd803ec2553e6",
    "rl": "40eb925053e6d63d6ba0afdbed9110707d0d2a5e8062b58316fff24c8f85c874"
+  },
+  "Mjlab-Sprout-Locomotion-Velocity": {
+   "env": "2418fd9b7a8dc03a8341d151059e3b6826bc091007107f626762f1c7fe019fc6",
+   "play": "31dd1f74929903c8fc361d0ff2d3e8062f064d39093944b34fed1784274b3789",
+   "rl": "508b63ab19bf47a79d78fe8ab182f9d3d61defb93b72b5f514b510e5c046e515"
+  },
+  "Mjlab-Sprout-Stand-Upright": {
+   "env": "47cd15c8e28572dcc349c1ff1c0738cc6a392acc0d9737ba41884ae3a56286ea",
+   "play": "bfb5512d319fafc6f5eeadf5bf897a043e70099be270c8c99c17728a1fc0c0b9",
+   "rl": "bf8e1d0465a9f024dd7318cd995996974458730065da9bf6ca9b8d73ff253e23"
   }
  },
  "protected_checkpoints": {
