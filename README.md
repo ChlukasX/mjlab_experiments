@@ -33,4 +33,4 @@ deploy/             files for the robot (not in git)
 data/               datasets made from trained policies (not in git)
 ```
 
-The task folders in `src/mjlab_piplus/tasks/` form four groups: standing (`upright`, `noninertial`, `platform`), walking (`locomotion`, `locomotion_arms`), balancing on a ball (`ball`, `ball_arms`, `ball_small`), and mounting a ball and balancing on it (`ball_mount`, `ball_mount_min`, `ball_mount_curriculum`, `ball_balance_from_mount`).
+The task folders in `src/mjlab_piplus/tasks/` form four groups: standing (`upright`, `noninertial`, `platform`), walking (`locomotion`, `locomotion_arms`, `locomotion_amp`; the AMP code is in the package `src/mjlab_amp/`), balancing on a ball (`ball`, `ball_arms`, `ball_small`), and mounting a ball and balancing on it (`ball_mount`, `ball_mount_min`, `ball_mount_curriculum`, `ball_balance_from_mount`).

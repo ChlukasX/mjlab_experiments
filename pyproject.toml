@@ -10,6 +10,7 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "mjlab==1.6.0",
+    "scipy",
 ]
 
 [project.scripts]
@@ -17,6 +18,9 @@ mjx = "mjlab_piplus:main"
 
 [project.entry-points."mjlab.tasks"]
 mjlab_piplus = "mjlab_piplus.tasks"
+
+[tool.uv.build-backend]
+module-name = ["mjlab_piplus", "mjlab_amp"]
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
@@ -49,7 +53,7 @@ select = ["E4", "E7", "E9", "F", "I"]
 [tool.ruff.lint.isort]
 # Rule S3: standard library, third party, mjlab, mjlab_piplus.
 section-order = ["future", "standard-library", "third-party", "mjlab", "first-party", "local-folder"]
-known-first-party = ["mjlab_piplus"]
+known-first-party = ["mjlab_piplus", "mjlab_amp"]
 
 [tool.ruff.lint.isort.sections]
 mjlab = ["mjlab"]

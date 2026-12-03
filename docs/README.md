@@ -48,6 +48,7 @@ Commands (train, resume, evaluate, play) are in [AGENTS.md](../AGENTS.md#command
 | mount_load_latch | active | `Mjlab-Piplus-Mount-Rebase-LoadLatch` (the on-ball latch needs load on the higher foot: static foot force from the leg joint torques; warm start from `ia1b`) | `ball_mount_min` | `ll` | [spec](mount_load_latch/mount_load_latch.md), [log](mount_load_latch/mount_load_latch_log.md) |
 | mount_slow_swing | active | `Mjlab-Piplus-Mount-Rebase-SlowMount` (penalty on a fast swing foot before the latch) | `ball_mount_min` | `sw` | [spec](mount_slow_swing/mount_slow_swing.md), [log](mount_slow_swing/mount_slow_swing_log.md) |
 | mount_hcm_safe | active | `Mjlab-Piplus-Mount-Rebase-HcmSafe` (the HCM fall rule as a termination, latency 0-25 ms, leg damping 0-0.8; cold start) | `ball_mount_min` | `hs` | [spec](mount_hcm_safe/mount_hcm_safe.md), [log](mount_hcm_safe/mount_hcm_safe_log.md) |
+| locomotion_amp | planned | `Mjlab-Piplus-Locomotion-Amp` (`Locomotion-Arms` with an AMP style reward from Pi Plus retargets of LAFAN1 clips; AMP code in the package `mjlab_amp`) | `locomotion_amp` | `amp` | [spec](locomotion_amp/locomotion_amp.md) |
 | ball_approach | planned | — | — | — | [ball_approach](ball_approach/ball_approach.md) |
 | ball_chain | planned | none (the task `Mjlab-Piplus-Ball-Chain` was dropped; the two-policy chain is in tag `two-policy-chain`) | — | — | [ball_chain](ball_chain/ball_chain.md) |
 

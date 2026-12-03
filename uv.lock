@@ -1085,6 +1085,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "mjlab" },
+    { name = "scipy" },
 ]
 
 [package.dev-dependencies]
@@ -1094,7 +1095,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mjlab", specifier = "==1.6.0" }]
+requires-dist = [
+    { name = "mjlab", specifier = "==1.6.0" },
+    { name = "scipy" },
+]
 
 [package.metadata.requires-dev]
 dev = [

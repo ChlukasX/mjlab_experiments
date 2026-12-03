@@ -76,3 +76,17 @@ def test_importing_common_first_registers_the_tasks() -> None:
     assert "circular" not in run.stdout + run.stderr, run.stderr[-600:]
     assert run.returncode == 0, run.stderr[-600:]
     assert run.stdout.strip().splitlines()[-1] == "True"
+
+
+def test_amp_package_is_robot_agnostic() -> None:
+    """`mjlab_amp` imports no robot package: robot details come from the task config."""
+    for path in sorted((ROOT / "src" / "mjlab_amp").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            names = (
+                [node.module or ""]
+                if isinstance(node, ast.ImportFrom)
+                else [a.name for a in node.names]
+                if isinstance(node, ast.Import)
+                else []
+            )
+            assert not any(n.startswith("mjlab_piplus") for n in names), path

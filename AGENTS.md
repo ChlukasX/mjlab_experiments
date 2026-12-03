@@ -73,7 +73,7 @@ Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone. The
 
 ## Registered Tasks
 
-One task ID per row (69 tasks). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
+One task ID per row (70 tasks). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
 
 | Task ID | Description |
 |---|---|
@@ -82,6 +82,7 @@ One task ID per row (69 tasks). The index in `docs/README.md` maps each experime
 | `Mjlab-Piplus-Platform` | Physical 3 m × 3 m mocap platform with roll, pitch, heave (boat motion) |
 | `Mjlab-Piplus-Locomotion` | Velocity-tracked walking on flat terrain (legs only) |
 | `Mjlab-Piplus-Locomotion-Arms` | Same, with arms actuated |
+| `Mjlab-Piplus-Locomotion-Amp` | `Locomotion-Arms` with an AMP style reward (discriminator on reference motion clips, package `mjlab_amp`). Needs the clips in `data/motions/` (not in git): make them with `scripts/make_amp_motions.py` |
 | `Mjlab-Piplus-Ball` | Balance on a large free-rolling ball (0.45 m radius) |
 | `Mjlab-Piplus-Ball-Arms` | Same, with arms actuated |
 | `Mjlab-Piplus-Ball-Small` | Single-leg balance on a football; sim2real setup |
@@ -212,6 +213,8 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `src/mjlab_piplus/terrains/astroturf.py` | Astroturf terrain and the ground-softness event (`Ball-Small-Turf`) |
 | `src/mjlab_piplus/tasks/upright/`, `noninertial/`, `platform/` | Standing tasks (flat ground, injected force, moving platform) |
 | `src/mjlab_piplus/tasks/locomotion/`, `locomotion_arms/` | Velocity-tracked walking, legs only and with arms |
+| `src/mjlab_piplus/tasks/locomotion_amp/` | `Locomotion-Amp`: the `locomotion_arms` env with the observation group `amp`, the AMP runner config, the Pi Plus clip joint order and mirror map |
+| `src/mjlab_amp/` | Robot-agnostic AMP (Adversarial Motion Priors) package, from `bit-bots/pi_mjlab` (Apache-2.0, `LICENSE` in the directory): `AmpPPO`, discriminator, `AmpOnPolicyRunner`, configs, `motion/` (clip loader, augmentations). A robot task gives all robot data (clips, joint order, mirror map). It must not import `mjlab_piplus` |
 | `src/mjlab_piplus/tasks/ball/`, `ball_arms/`, `ball_small/` | Balance on a ball: large ball, large ball with arms, football (`ball_small` is the base of the later ball families) |
 | `src/mjlab_piplus/tasks/ball_mount/` | `piplus_ball_mount_env_cfg.py`: Mount and Balance-Size1 tasks and the shared reward and observation functions. `piplus_ball_mountbalance_env_cfg.py`: one policy for mount and balance. `events.py`: reset and randomization events, viewer spawn-mode dropdown |
 | `src/mjlab_piplus/tasks/ball_mount_curriculum/` | `MountCurr` tasks: ball lock and potential-based reward |
@@ -223,10 +226,12 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `scripts/check_tasks.py` | Compatibility checks C1, C2, C3 (section Compatibility) |
 | `scripts/make_runs_index.py` | Writes `docs/runs_index.md` from `logs/` and the local `wandb/` metadata |
 | `scripts/make_mount_states.py` | Records the hand-off states that `BalanceFromMount` needs |
+| `scripts/make_amp_motions.py` | Downloads the Pi Plus AMP clips at a pinned commit of `bit-bots/pi_mjlab` into `data/motions/` and checks their SHA-256 |
 | `scripts/make_padded_init.py` | Pads a critic with zero-weight columns for a warm start; `--actor-history` also grows the actor history; `--actor-append` appends an actor term |
 | `scripts/export_mount.py`, `scripts/sim2sim_onnx.py` | ONNX export of a mount policy and its simulation check. Parked: they need the local, untracked `deploy/bitbots/` files |
 | `tests/test_tasks.py`, `tests/test_docs.py`, `tests/test_cli.py`, `tests/test_naming.py` | Checks for the `mjx` command line, `scripts/train.sh`, `log_group()`, the task registry, the task fingerprints, the key order of the task configs, this task table, the experiment index, and the links in tracked markdown files |
 | `tests/test_mount_rebase.py` | `Mount-Rebase` equals `-CGate` (normalized configs, key order); the flags of the family; `scripts/make_padded_init.py --actor-history` and `--actor-append` keep the actions; the `base_lin_acc` term; the static foot force of `LoadLatch` against MuJoCo; the `swing_speed` reward of `SlowMount`; the HCM fall rule of `HcmSafe` |
+| `tests/test_locomotion_amp.py` | `Locomotion-Amp` and `mjlab_amp`: the clip joint order equals the arms model, the shoulder roll mapping of the clips (forward kinematics), the mirror map (forward kinematics, mirror twice), the `amp` group layout against the robot state, the feature size and the errors of the motion loader, the discriminator reward and its state round trip |
 | `tests/test_imports.py`, `tests/test_ball_stance.py` | `test_imports.py` fails on an import of a private name (leading underscore) from a module of another task package, and when `import mjlab_piplus.common.rewards` in a fresh interpreter does not register the tasks. `test_ball_stance.py` checks that every old name in the task modules is the object in `common/`, and that the docstring of `common/rewards/` lists every reward |
 | `docs/README.md` | Experiment index and conventions |
 | `docs/<experiment>/` | Design doc and run log of one experiment |
@@ -237,7 +242,7 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `data/` | Datasets made from trained policies (`data/mount_states/`). Not in git |
 | `deploy/` | Export files for the robot. Not in git |
 
-Task modules import from each other. `ball_mount` imports `ball_small`. `ball_mount_curriculum`, `ball_mount_min`, and `ball_balance_from_mount` import the one-policy module and the events of `ball_mount`. `ball_mount_min` also imports `ball_mount_curriculum`, and its staged curriculum module imports the `MountMin` factory. A change in a base module changes every descendant. Rule S6 and check C2 cover this. The other packages are independent of each other.
+Task modules import from each other. `ball_mount` imports `ball_small`. `ball_mount_curriculum`, `ball_mount_min`, and `ball_balance_from_mount` import the one-policy module and the events of `ball_mount`. `ball_mount_min` also imports `ball_mount_curriculum`, and its staged curriculum module imports the `MountMin` factory. A change in a base module changes every descendant. Rule S6 and check C2 cover this. `locomotion_amp` imports the env config of `locomotion_arms` and the package `mjlab_amp`. The other packages are independent of each other.
 
 **Robot config** lives in `src/mjlab_piplus/robot/piplus_constants.py`:
 - `get_piplus_robot_cfg()` — legs-only `EntityCfg` (used by env configs). Its articulation uses `ACTUATOR_5036` for all leg joints.
@@ -249,7 +254,7 @@ Task modules import from each other. `ball_mount` imports `ball_small`. `ball_mo
 
 **Platform task:** the details (geometry, motion, rewards, events, sim sizes) are in [docs/platform/platform.md](docs/platform/platform.md).
 
-**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 69 tasks.
+**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 70 tasks.
 
 ## Documentation standard
 

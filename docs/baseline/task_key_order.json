@@ -683,6 +683,19 @@
   "curriculum": [],
   "entities": ["robot"]
  },
+ "Mjlab-Piplus-Locomotion-Amp": {
+  "observations": ["actor", "critic", "amp"],
+  "observations.actor": ["joint_pos", "joint_vel", "projected_gravity", "actions", "base_lin_vel", "base_ang_vel", "velocity_commands"],
+  "observations.critic": ["joint_pos", "joint_vel", "projected_gravity", "actions", "base_lin_vel", "base_ang_vel", "velocity_commands"],
+  "observations.amp": ["joint_pos", "joint_vel", "base_lin_vel", "projected_gravity"],
+  "actions": ["joint_pos"],
+  "rewards": ["track_lin_vel", "track_ang_vel", "upright", "feet_air_time", "posture", "joint_pos_limits", "action_rate", "joint_vel"],
+  "terminations": ["time_out", "fell_over"],
+  "events": ["reset_scene_to_default", "randomize_yaw", "push"],
+  "commands": ["vel_cmd"],
+  "curriculum": [],
+  "entities": ["robot"]
+ },
  "Mjlab-Piplus-Locomotion-Arms": {
   "observations": ["actor", "critic"],
   "observations.actor": ["joint_pos", "joint_vel", "projected_gravity", "actions", "base_lin_vel", "base_ang_vel", "velocity_commands"],
