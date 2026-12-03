@@ -286,6 +286,11 @@
    "play": "18df0e549be2e037c9b603a924c7a035c6217de0621ff367cf5743cc23d8bc40",
    "rl": "124ce730b1a908025853a611df9e76561813879fbbacdf586ff6a5e4eeb80d55"
   },
+  "Mjlab-Piplus-Locomotion-Amp": {
+   "env": "e7252dc949472b9c0f920e4a32541ec8e9fca9c90fa27c86df49b116b1415182",
+   "play": "43dd675628eb06a4341ac8e3ad35005a7888e632afc085ce50680a30533ea4bd",
+   "rl": "212d6d40f240138a406e0a1ddb2da2cbfb1aafa5198f8eb2803bfa24182b8c9b"
+  },
   "Mjlab-Piplus-Locomotion-Arms": {
    "env": "200c986b62b0bef91089f4a577ceaff1d716456fa408d9a81a1a8371c5fee4a5",
    "play": "d55ea80e7f64ee9ddc581b0b9afabfb5d916118cf6d33254e6a5591a6a9612f1",
