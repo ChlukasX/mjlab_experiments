@@ -18,9 +18,10 @@ mjx = "mjlab_piplus:main"
 
 [project.entry-points."mjlab.tasks"]
 mjlab_piplus = "mjlab_piplus.tasks"
+mjlab_sprout = "mjlab_sprout.tasks"
 
 [tool.uv.build-backend]
-module-name = ["mjlab_piplus", "mjlab_amp"]
+module-name = ["mjlab_piplus", "mjlab_amp", "mjlab_sprout"]
 
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
@@ -53,7 +54,7 @@ select = ["E4", "E7", "E9", "F", "I"]
 [tool.ruff.lint.isort]
 # Rule S3: standard library, third party, mjlab, mjlab_piplus.
 section-order = ["future", "standard-library", "third-party", "mjlab", "first-party", "local-folder"]
-known-first-party = ["mjlab_piplus", "mjlab_amp"]
+known-first-party = ["mjlab_piplus", "mjlab_amp", "mjlab_sprout"]
 
 [tool.ruff.lint.isort.sections]
 mjlab = ["mjlab"]

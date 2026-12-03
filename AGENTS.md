@@ -73,7 +73,7 @@ Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone. The
 
 ## Registered Tasks
 
-One task ID per row (70 tasks). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
+One task ID per row (72 tasks: 70 Pi Plus, 2 Sprout). The index in `docs/README.md` maps each experiment to its tasks. A task ID that carries a flag name (`BlindOnBall`, `Latency`, ...) adds that flag to the task above it. The legend below the table explains each flag. `uv run pytest` fails when a registered task has no row here.
 
 | Task ID | Description |
 |---|---|
@@ -147,6 +147,8 @@ One task ID per row (70 tasks). The index in `docs/README.md` maps each experime
 | `Mjlab-Piplus-Mount-Rebase-LoadLatch` | Adds `LoadLatch` to `-ContactCurr-Accel` |
 | `Mjlab-Piplus-Mount-Rebase-SlowMount` | Adds `SlowMount` to `-LoadLatch` |
 | `Mjlab-Piplus-Mount-Rebase-HcmSafe` | Adds `HcmSafe` to `-LoadLatch` (not to `SlowMount`) |
+| `Mjlab-Sprout-Stand-Upright` | Fauna Sprout (package `mjlab_sprout`): stand in the default pose under pushes, regularization rewards of the walk task |
+| `Mjlab-Sprout-Locomotion-Velocity` | Fauna Sprout: velocity-tracked walking, port of fauna-lab `Sprout-Walk-Env-v0` with plain PPO |
 
 Flag legend:
 
@@ -190,7 +192,7 @@ Flag legend:
 
 ## Architecture
 
-This is an `mjlab` plugin package. `mjlab` is the RL framework (MuJoCo + RSL-RL + PPO). This repo contributes a robot description and tasks to it. [README.md](README.md) holds the short overview of the layout. This section holds the exact map.
+This repository holds `mjlab` plugin packages. `mjlab` is the RL framework (MuJoCo + RSL-RL + PPO). Each robot package contributes a robot description and tasks to it through its own `mjlab.tasks` entry point: `mjlab_piplus` (Hightorque Pi Plus, most of this document) and `mjlab_sprout` (Fauna Sprout). `mjlab_sprout` must not import `mjlab_piplus` (`tests/test_imports.py`). The tooling (`mjx`, `scripts/check_tasks.py`, `log_group()`) covers the tasks of both packages. [README.md](README.md) holds the short overview of the layout. This section holds the exact map.
 
 **Task registration flow:**
 1. `src/mjlab_piplus/tasks/__init__.py` — calls `import_packages(__name__)` which auto-imports all subpackages
@@ -209,6 +211,9 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `src/mjlab_piplus/naming.py` | `log_group(task_id)`: the log group of a task, with the alias table for the one known exception |
 | `src/mjlab_piplus/robot/piplus_constants.py` | Robot spec loaders (`get_spec`, `get_spec_with_arms`, `get_spec_with_leg_dynamics`), the leg joint dynamics sets `LEG_DYNAMICS`, actuators, keyframes, collision presets, robot config factories |
 | `src/mjlab_piplus/robot/piplus/` | Vendored MJCF `piplus.xml` and the STL meshes. Leave the XML unchanged |
+| `src/mjlab_sprout/robot/` | `sprout_constants.py`: the Sprout spec loader (`get_sprout_spec`: no XML motors), DC motor PD actuators per motor size (`sprout_actuators`), `HOME_KEYFRAME`, `get_sprout_robot_cfg`. `sprout/`: vendored MJCF `robot.xml`, meshes, and textures of fauna-lab (CC BY 4.0, `sprout/LICENSE`). Leave the XML unchanged |
+| `src/mjlab_sprout/tasks/sprout/` | `sprout_env_cfg.py`: the Sprout tasks (`sprout_upright_env_cfg`, `sprout_locomotion_env_cfg`, `sprout_ppo_runner_cfg`) and their own constants. `__init__.py`: the table `VARIANTS` |
+| `src/mjlab_sprout/naming.py` | `log_group()` for Sprout tasks, a copy of the rule in `mjlab_piplus.naming` (`tests/test_naming.py` checks that both agree) |
 | `src/mjlab_piplus/common/` | Helpers and constants that several task modules share. `rewards.py`: reward functions (`base_height_gauss`, `foot_flatness`, `xy_centering`, `xy_drift_gauss`). `balls.py`: the big ball (radius 0.45 m) constants, `get_ball_spec`, and its observation, reward, and terminations. `locomotion.py`: sensor and command names. `ball_stance.py`: the ball-stance helpers of the `ball_mount` tasks (`ball_radii`, `foot_on_ball`, `support_foot`, `sole_clearance`, `com_to_ball`, `ball_contact`, `ball_contact_sensors`, and others) and their constants (`STAND_FOOT_Z`, `COM_OVER_BALL`, ...). `football.py`: the football (FIFA sizes 5 and 1) constants, `BALL_SIZES`, `ROBOT_SPAWN_X`, `MU_ROLL_LOCKED`, and its `get_ball_spec`. `observations.py`: the ball observations (`ball_pos_base_obs`, `ball_pos_until_on_ball`, `kinematic_ball_pos`). `events.py`: the events that several task packages use (`ball_rolling_resistance`, `reset_from_mount_states`, `last_action_restored`). `rewards/`: the rewards that several task packages use, one module per category (`posture`, `stance`, `mounting`); the docstring of `rewards/__init__.py` lists them. `env_parts.py`: the config parts of the 8 early task families (`proprio_obs_terms`, `symmetric_obs_groups`, `joint_pos_action`, `robot_viewer`, `ppo_runner_cfg`) and the constants `SIM_TIMESTEP`, `DECIMATION`, `EPISODE_LENGTH_S`, `PLAY_EPISODE_LENGTH_S`. A task passes its design choices (action scale, network size, iteration count) as arguments. `ball_small` uses only `joint_pos_action`, `robot_viewer`, `ppo_runner_cfg`, and the constants, because its actor terms have noise and history. The old task modules import these names from `common/`, so the old import paths still work. Some callers import a helper under its old private name (`ball_radii as _ball_radius`), because check C2 hashes the source of the callers |
 | `src/mjlab_piplus/terrains/astroturf.py` | Astroturf terrain and the ground-softness event (`Ball-Small-Turf`) |
 | `src/mjlab_piplus/tasks/upright/`, `noninertial/`, `platform/` | Standing tasks (flat ground, injected force, moving platform) |
@@ -232,7 +237,8 @@ Experiments that use a code package are listed in the column `Code package` of t
 | `tests/test_tasks.py`, `tests/test_docs.py`, `tests/test_cli.py`, `tests/test_naming.py` | Checks for the `mjx` command line, `scripts/train.sh`, `log_group()`, the task registry, the task fingerprints, the key order of the task configs, this task table, the experiment index, and the links in tracked markdown files |
 | `tests/test_mount_rebase.py` | `Mount-Rebase` equals `-CGate` (normalized configs, key order); the flags of the family; `scripts/make_padded_init.py --actor-history` and `--actor-append` keep the actions; the `base_lin_acc` term; the static foot force of `LoadLatch` against MuJoCo; the `swing_speed` reward of `SlowMount`; the HCM fall rule of `HcmSafe` |
 | `tests/test_locomotion_amp.py` | `Locomotion-Amp` and `mjlab_amp`: the clip joint order equals the arms model, the shoulder roll mapping of the clips (forward kinematics), the mirror map (forward kinematics, mirror twice), the `amp` group layout against the robot state, the feature size and the errors of the motion loader, the discriminator reward and its state round trip |
-| `tests/test_imports.py`, `tests/test_ball_stance.py` | `test_imports.py` fails on an import of a private name (leading underscore) from a module of another task package, and when `import mjlab_piplus.common.rewards` in a fresh interpreter does not register the tasks. `test_ball_stance.py` checks that every old name in the task modules is the object in `common/`, and that the docstring of `common/rewards/` lists every reward |
+| `tests/test_sprout.py` | Sprout model: joint count and mass, every joint has a motor group, no XML motors, the 2 textures load, default pose in the joint limits, feet near the floor at spawn |
+| `tests/test_imports.py`, `tests/test_ball_stance.py` | `test_imports.py` fails on an import of a private name (leading underscore) from a module of another task package, on an import of `mjlab_piplus` in `mjlab_sprout`, on an import of a robot package in `mjlab_amp`, and when `import mjlab_piplus.common.rewards` in a fresh interpreter does not register the tasks. `test_ball_stance.py` checks that every old name in the task modules is the object in `common/`, and that the docstring of `common/rewards/` lists every reward |
 | `docs/README.md` | Experiment index and conventions |
 | `docs/<experiment>/` | Design doc and run log of one experiment |
 | `docs/runs_index.md` | Every training run (generated) |
@@ -254,7 +260,7 @@ Task modules import from each other. `ball_mount` imports `ball_small`. `ball_mo
 
 **Platform task:** the details (geometry, motion, rewards, events, sim sizes) are in [docs/platform/platform.md](docs/platform/platform.md).
 
-**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 70 tasks.
+**Sim timestep:** 0.005 s × decimation 4 = 0.02 s control step (50 Hz). This holds for all 72 tasks.
 
 ## Documentation standard
 
@@ -279,8 +285,8 @@ These rules apply to **new** names. Never rename a task ID, an `experiment_name`
 | Item | Rule | Example |
 |---|---|---|
 | Experiment name (doc directory, index key) | `<domain>_<topic>` or `<domain>_<topic>_<qualifier>`. Lowercase ASCII letters, digits, underscores. 2 or 3 words, 30 characters or fewer. `<domain>` is one of `stand`, `locomotion`, `ball`, `mount`, `balance`, `deploy`, `robot`. No version words (`v2`, `new`, `final`), no phase numbers, no hyphens. Never reuse a name, even of a deleted experiment. | `mount_curriculum` |
-| Task ID | `Mjlab-Piplus-<Domain>-<Topic>[-<Variant>]`, PascalCase. One `<Variant>` segment names one feature flag. Use 2 variant segments or fewer. The cumulative chains continue only in the families `Ball-MountMin-BlindOnBall-…` and `Ball-MountMin-Curriculum-…`, with at most one new suffix per experiment. | `Mjlab-Piplus-Mount-NoTap` |
-| Log group (`experiment_name` of the runner) | `piplus_` + the task ID without `Mjlab-Piplus-`, lowercase, `-` replaced by `_`. Create it with `log_group()` in `src/mjlab_piplus/naming.py`. 100 characters or fewer. Two tasks never share a log group (one old pair does: `Ball-Small` and `Ball-Small-Turf`). | `piplus_ball_mountmin_clip` |
+| Task ID | `Mjlab-Piplus-<Domain>-<Topic>[-<Variant>]` (Sprout: `Mjlab-Sprout-<Domain>-<Topic>[-<Variant>]`), PascalCase. One `<Variant>` segment names one feature flag. Use 2 variant segments or fewer. The cumulative chains continue only in the families `Ball-MountMin-BlindOnBall-…` and `Ball-MountMin-Curriculum-…`, with at most one new suffix per experiment. | `Mjlab-Piplus-Mount-NoTap` |
+| Log group (`experiment_name` of the runner) | `piplus_` + the task ID without `Mjlab-Piplus-` (Sprout: `sprout_` + the ID without `Mjlab-Sprout-`), lowercase, `-` replaced by `_`. Create it with `log_group()` in `src/mjlab_piplus/naming.py` (Sprout tasks: `src/mjlab_sprout/naming.py`). 100 characters or fewer. Two tasks never share a log group (one old pair does: `Ball-Small` and `Ball-Small-Turf`). | `piplus_ball_mountmin_clip` |
 | Run ID and run name | `<prefix><n>[<letter>][-<slug>]`. `<prefix>` has 2 to 4 lowercase letters and is unique per experiment. List it in the design doc and in the column `Run ID prefix` of the index. `<n>` counts fresh starts (cold or warm). `<letter>` marks a resume of the same run. `<slug>` has 3 words or fewer and names the one setting that differs. Always pass `--name`. Copies for warm starts use `init-from-<run ID>[-<checkpoint number>]`. | `cur4c`, `mm7-exc200-ar2` |
 | Design doc and log | `docs/<experiment>/<experiment>.md` and `docs/<experiment>/<experiment>_log.md`. No other file in the directory, except images that the design doc embeds. | |
 | Title lines (new docs) | Design: `# <experiment>: <one-line summary>`. Log: `# <experiment> run log`. Second block of the design doc: `Status:` (`planned`, `active`, `finished`, `parked`, or `superseded`, with a date), `Code:` (first and last commit), `Tasks:`, `Log:`. | |
@@ -291,7 +297,7 @@ These rules apply to **new** names. Never rename a task ID, an `experiment_name`
 
 ## MJlab coding standard
 
-These rules apply to new and edited code. Do not reformat or restructure an existing file in a feature commit. A format-only change is its own commit and must leave the fingerprint check (C2) equal. Where the mjlab upstream differs (it indents with 2 spaces), this repository follows the rules below. `ruff` checks and formats every tracked Python file (`pyproject.toml` has no `extend-exclude`).
+These rules apply to new and edited code. In `mjlab_sprout`, S5, S7, S10, and S11 name the Sprout parts instead: the factories `sprout_<family>_env_cfg`, the robot from `get_sprout_robot_cfg()`, the constants and the runner from `mjlab_sprout.tasks.sprout.sprout_env_cfg`, `log_group` from `mjlab_sprout.naming`. Do not reformat or restructure an existing file in a feature commit. A format-only change is its own commit and must leave the fingerprint check (C2) equal. Where the mjlab upstream differs (it indents with 2 spaces), this repository follows the rules below. `ruff` checks and formats every tracked Python file (`pyproject.toml` has no `extend-exclude`).
 
 | ID | Rule |
 |---|---|
@@ -302,7 +308,7 @@ These rules apply to new and edited code. Do not reformat or restructure an exis
 | S5 | Name the factory `piplus_<family>_env_cfg(play: bool = False, **flags) -> ManagerBasedRlEnvCfg`. Make every flag a keyword argument. Give every flag a default that reproduces the oldest behavior. Name a flag for the feature it enables (`blind_on_ball`). Do not use negated names. |
 | S6 | A new family derives from at most one existing family. The derived module states its base in the docstring. Do not edit the behavior of a base family. Add a flag instead. Do not make the chain of bases deeper than 2 for a new family. |
 | S7 | Build the robot only with `get_piplus_robot_cfg()`, `get_piplus_robot_with_arms_cfg()`, or `get_spec_with_arms()`. Do not copy a ball builder, the ball sizes, or a shared function into a new module. Import shared code from `mjlab_piplus.common`. The repository map lists its modules. Keep a function in its task package until a second task package or a script needs it. Then move it to `common/` with its body unchanged (rule S15). Build the standard sim, viewer, proprioceptive observation terms, joint position action, and PPO runner with the parts in `common/env_parts.py`. State each design choice (action scale, network size, iteration count) in the task module. |
-| S8 | Use these observation term names: `joint_pos`, `joint_vel`, `projected_gravity`, `base_ang_vel`, `actions`. Name the groups `actor` and `critic`. Use 5 steps of history for tasks meant for the real robot. The actor never reads `base_lin_vel` or ball velocity (no real sensor). Only the critic may. Put a table of term names, sizes, and order in the design doc. |
+| S8 | Use these observation term names: `joint_pos`, `joint_vel`, `projected_gravity`, `base_ang_vel`, `actions`. Name the groups `actor` and `critic`. Use 5 steps of actor history by default for tasks meant for the real robot. A task can use another length: state the length and the reason in the design doc. The actor never reads `base_lin_vel` or ball velocity (no real sensor). Only the critic may. Put a table of term names, sizes, and order in the design doc. |
 | S9 | Use bounded raw actions (runner `clip_actions`) in every new task. Reason: unbounded outputs drifted past the clip in `cur2` and `cur3`. |
 | S10 | Use named constants for the timestep (0.005), decimation (4), episode length, and the play value (1e9). Import `SIM_TIMESTEP`, `DECIMATION`, `EPISODE_LENGTH_S`, and `PLAY_EPISODE_LENGTH_S` from `mjlab_piplus.common.env_parts`. Write `njmax` and `nconmax` explicitly and say why when they differ from 200 and 100. |
 | S11 | Define the hyperparameters of a runner as module constants at the top of the module. Set `experiment_name` with `log_group(task_id)` from `mjlab_piplus.naming`. Keep the CLI values (`--agent.max-iterations`, number of environments, seed) in the run log. |

@@ -7,12 +7,14 @@
     uv run python scripts/check_tasks.py --fingerprint --update-baseline   # after an intended change
     uv run python scripts/check_tasks.py --dump /tmp/dump   # write normalized configs, to diff two checkouts
 
-C1 loads the training, play and runner config of each `Mjlab-Piplus-*` task and checks that no
-two tasks share a log group (`experiment_name`), except the pairs in `KNOWN_SHARED_LOG_GROUPS`.
+C1 loads the training, play and runner config of each `Mjlab-Piplus-*` and `Mjlab-Sprout-*`
+task and checks that no two tasks share a log group (`experiment_name`), except the pairs in
+`KNOWN_SHARED_LOG_GROUPS`.
 
-C2 reduces each config to a SHA-256 hash and compares it with `docs/baseline/task_fingerprints.json`.
-Functions defined in `mjlab_piplus` are hashed by the AST of their source, so reformatting, moving
-a function to another module, or re-exporting it does not change the hash. A change of any value does.
+C2 reduces each config to a SHA-256 hash and compares it with
+`docs/baseline/task_fingerprints.json`. Functions defined in `mjlab_piplus` or `mjlab_sprout` are
+hashed by the AST of their source, so reformatting, moving a function to another module, or
+re-exporting it does not change the hash. A change of any value does.
 The hash sorts dict keys, so C2 also compares the key order of the observation groups, actions,
 rewards, terminations, events, and scene entities with `docs/baseline/task_key_order.json`.
 
@@ -40,6 +42,7 @@ BASELINE = REPO / "docs" / "baseline" / "task_fingerprints.json"
 KEY_ORDER_BASELINE = REPO / "docs" / "baseline" / "task_key_order.json"
 LOGS = REPO / "logs" / "rsl_rl"
 PREFIX = "Mjlab-Piplus-"
+PREFIXES = (PREFIX, "Mjlab-Sprout-")  # one per robot package
 
 # Pairs of tasks that write into one log group. Ball-Small-Turf continues Ball-Small on turf.
 KNOWN_SHARED_LOG_GROUPS = {
@@ -75,7 +78,7 @@ def piplus_tasks(only=None):
 
     import mjlab_piplus.tasks  # noqa: F401  (registers the tasks)
 
-    tasks = [t for t in list_tasks() if t.startswith(PREFIX)]
+    tasks = [t for t in list_tasks() if t.startswith(PREFIXES)]
     if only:
         missing = [t for t in only if t not in tasks]
         if missing:
@@ -146,7 +149,7 @@ def norm(obj, _stack=None):
     if inspect.isroutine(obj):
         module = getattr(obj, "__module__", None) or ""
         qual = getattr(obj, "__qualname__", repr(obj))
-        if module.startswith("mjlab_piplus") or module == "__main__":
+        if module.startswith(("mjlab_piplus", "mjlab_sprout")) or module == "__main__":
             # Own code: name and AST hash, not the module, so a move or re-export keeps the hash.
             out = {"fn": qual, "ast": _source_hash(obj)}
             defaults = getattr(obj, "__defaults__", None)
@@ -312,7 +315,7 @@ def dump(tasks, out_dir):
     out.mkdir(parents=True, exist_ok=True)
     for task in tasks:
         for name, cfg in load_configs(task).items():
-            path = out / f"{task[len(PREFIX) :]}.{name}.json"
+            path = out / f"{task.removeprefix(PREFIX)}.{name}.json"
             path.write_text(json.dumps(norm(cfg), sort_keys=True, indent=1))
     print(f"normalized configs written to {out}")
 
@@ -372,7 +375,7 @@ def check_checkpoints(tasks):
                 continue
             problems.append(
                 f"{group}/{run}/{ckpt.name}: widths {tuple(int(x) for x in shape)} "
-                f"fit none of {[(t[len(PREFIX) :], d) for t, d in dims.items()]}"
+                f"fit none of {[(t.removeprefix(PREFIX), d) for t, d in dims.items()]}"
             )
     for rel, digest in read_baseline().get("protected_checkpoints", {}).items():
         path = REPO / rel

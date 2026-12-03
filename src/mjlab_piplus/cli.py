@@ -11,7 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from mjlab_piplus.naming import TASK_PREFIX, log_group
+from mjlab_piplus.naming import TASK_PREFIXES, log_group
 
 LOGS_ROOT = Path(__file__).parents[2] / "logs" / "rsl_rl"
 
@@ -22,12 +22,14 @@ PLAY_KILL_GRACE_S = 10
 
 
 def piplus_tasks() -> list[str]:
-    """Return the sorted IDs of the registered Pi Plus tasks, read from the live registry."""
+    """Return the sorted IDs of the registered tasks of this repository (Pi Plus and Sprout).
+
+    The live registry loads both packages through their `mjlab.tasks` entry points."""
     from mjlab.tasks.registry import list_tasks
 
     import mjlab_piplus.tasks  # noqa: F401  (registers the tasks)
 
-    return [t for t in list_tasks() if t.startswith(TASK_PREFIX)]
+    return [t for t in list_tasks() if t.startswith(TASK_PREFIXES)]
 
 
 def _pick_task() -> str:
@@ -208,7 +210,7 @@ def main() -> None:
     if args.cmd != "tasks":
         if args.task is None:
             args.task = _pick_task()
-        elif not args.task.startswith(TASK_PREFIX):
-            parser.error(f"--task must start with {TASK_PREFIX!r}: {args.task!r}")
+        elif not args.task.startswith(TASK_PREFIXES):
+            parser.error(f"--task must start with one of {TASK_PREFIXES}: {args.task!r}")
 
     {"tasks": cmd_tasks, "runs": cmd_runs, "play": cmd_play, "clean": cmd_clean}[args.cmd](args)

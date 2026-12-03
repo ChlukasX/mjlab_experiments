@@ -78,15 +78,25 @@ def test_importing_common_first_registers_the_tasks() -> None:
     assert run.stdout.strip().splitlines()[-1] == "True"
 
 
+def imported_modules(package: str) -> list[tuple[Path, str]]:
+    """(file, imported module) for every absolute import in a package under src/."""
+    found = []
+    for path in sorted((ROOT / "src" / package).rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom) and not node.level:
+                found += [(path, node.module or "")]
+            elif isinstance(node, ast.Import):
+                found += [(path, a.name) for a in node.names]
+    return found
+
+
 def test_amp_package_is_robot_agnostic() -> None:
     """`mjlab_amp` imports no robot package: robot details come from the task config."""
-    for path in sorted((ROOT / "src" / "mjlab_amp").rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text())):
-            names = (
-                [node.module or ""]
-                if isinstance(node, ast.ImportFrom)
-                else [a.name for a in node.names]
-                if isinstance(node, ast.Import)
-                else []
-            )
-            assert not any(n.startswith("mjlab_piplus") for n in names), path
+    for path, name in imported_modules("mjlab_amp"):
+        assert not name.startswith(("mjlab_piplus", "mjlab_sprout")), (path, name)
+
+
+def test_sprout_package_is_decoupled() -> None:
+    """`mjlab_sprout` imports nothing from `mjlab_piplus`."""
+    for path, name in imported_modules("mjlab_sprout"):
+        assert not name.startswith("mjlab_piplus"), (path, name)

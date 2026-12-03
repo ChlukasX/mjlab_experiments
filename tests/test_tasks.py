@@ -52,7 +52,10 @@ def test_agents_task_table_lists_every_task(tasks):
     """The task table in AGENTS.md has one row per registered task and no other row."""
     text = (REPO / "AGENTS.md").read_text()
     rows = [line for line in text.splitlines() if line.startswith("| `Mjlab-")]
-    listed = [re.findall(r"`(Mjlab-Piplus-[A-Za-z0-9-]+)`", line.split("|")[1]) for line in rows]
+    listed = [
+        re.findall(r"`(Mjlab-(?:Piplus|Sprout)-[A-Za-z0-9-]+)`", line.split("|")[1])
+        for line in rows
+    ]
     assert all(len(ids) == 1 for ids in listed), "one task ID per row"
     ids = [i[0] for i in listed]
     assert len(ids) == len(set(ids)), "duplicate rows"
