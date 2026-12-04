@@ -1,9 +1,10 @@
 """Fauna Sprout robot for mjlab (docs/locomotion_sprout/locomotion_sprout.md).
 
-The MJCF, meshes, and textures in ``sprout/`` are from Fauna-Robotics/fauna-lab, commit
+The MJCF and meshes in ``sprout/`` are from Fauna-Robotics/fauna-lab, commit
 2b22b3c7a5f67bb9c74bec8d7ddc3f6b5e8bd551, ``assets/robots/sprout`` (CC BY 4.0, see
-``sprout/LICENSE``). Leave ``robot.xml`` unchanged: the loader removes the XML torque motors
-(mjlab adds the PD motors below).
+``sprout/LICENSE``). Leave ``robot.xml`` unchanged: the loader removes the textures (not
+vendored), paints the visual meshes dark gray as for the Pi Plus, and removes the XML torque
+motors (mjlab adds the PD motors below).
 
 Motor values: fauna-lab ``envs/configs/robots.py`` and ``packages/sprout-motor-params``
 (Apache-2.0): one PD gain for all joints (kp 32.5, kd 1.0), a DC torque-speed curve per motor
@@ -18,6 +19,9 @@ from mjlab.actuator import DcMotorActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 
 SPROUT_XML = Path(__file__).parent / "sprout" / "robot.xml"
+
+VISUAL_RGBA = (0.2, 0.2, 0.2, 1.0)
+"""Dark gray for the visual meshes, the color of the Pi Plus (mjlab_piplus VISUAL_RGBA)."""
 
 KP = 32.5
 KD = 1.0
@@ -79,8 +83,13 @@ HOME_KEYFRAME = EntityCfg.InitialStateCfg(
 
 
 def get_sprout_spec() -> mujoco.MjSpec:
-    """Sprout MJCF without the XML torque motors."""
+    """Sprout MJCF: no textures (visual meshes dark gray), no XML torque motors."""
     spec = mujoco.MjSpec.from_file(str(SPROUT_XML))
+    for texture in list(spec.textures):
+        spec.delete(texture)
+    for material in spec.materials:
+        material.textures = [""] * len(material.textures)
+    spec.material("visualgeom").rgba = VISUAL_RGBA
     for actuator in list(spec.actuators):
         spec.delete(actuator)
     return spec

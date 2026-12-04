@@ -11,11 +11,11 @@ Fauna Robotics published fauna-lab (Dec 2 2026): the RL environment of the Sprou
 
 ## Design
 
-**Package `mjlab_sprout`** (`src/mjlab_sprout/`, own `mjlab.tasks` entry point). It does not import `mjlab_piplus` (`tests/test_imports.py::test_sprout_package_is_decoupled`). Source: fauna-lab commit `2b22b3c7a5f67bb9c74bec8d7ddc3f6b5e8bd551`. The MJCF, meshes, and textures are CC BY 4.0 (`src/mjlab_sprout/robot/sprout/LICENSE`); the code is Apache-2.0.
+**Package `mjlab_sprout`** (`src/mjlab_sprout/`, own `mjlab.tasks` entry point). It does not import `mjlab_piplus` (`tests/test_imports.py::test_sprout_package_is_decoupled`). Source: fauna-lab commit `2b22b3c7a5f67bb9c74bec8d7ddc3f6b5e8bd551`. The MJCF and meshes are CC BY 4.0 (`src/mjlab_sprout/robot/sprout/LICENSE`); the code is Apache-2.0.
 
 **Robot** (`sprout_constants::get_sprout_robot_cfg`).
 
-- MJCF `robot.xml`, meshes, and textures (2 PNG files, 2.4 MB) unchanged. `sprout_constants::get_sprout_spec` removes the 27 XML torque motors.
+- MJCF `robot.xml` and meshes unchanged. The textures are not vendored. `sprout_constants::get_sprout_spec` removes the texture references, paints the visual meshes dark gray (the Pi Plus color), and removes the 27 XML torque motors.
 - Actuators (`sprout_constants::sprout_actuators`): mjlab `DcMotorActuatorCfg` per motor size, kp 32.5, kd 1.0 for all joints, command delay 1-2 physics steps drawn once per episode (1 step in play, as in fauna-lab). Values of fauna-lab `robots.py` and `sprout-motor-params`:
 
 | Motor | Joints | Effort limit (N m) | Stall torque (N m) | No-load speed (rad/s) | Armature (kg m²) |
@@ -29,7 +29,7 @@ Fauna Robotics published fauna-lab (Dec 2 2026): the RL environment of the Sprou
 - Torque-speed curve: equal to the Isaac Lab `DelayedDCMotor` up to the no-load speed. Above it, mjlab (`dc_motor_clip`) gives a braking torque (−4.99 N m for motor-xl at 16 rad/s); Isaac Lab gives 0.
 - Default pose and spawn height 0.7 m of fauna-lab (`HOME_KEYFRAME`). The soles start 5.8 cm above the floor.
 - Collision: the collision geoms of all links touch the floor (contype 0, conaffinity 1); no self-collision in the physics. fauna-lab collides the legs only (`robot_legs_only.usd`), with self-collision on in PhysX and a self-collision penalty between the feet. Friction: MJCF value 1.0; fauna-lab sets 0.8 static, 0.6 dynamic.
-- `njmax` 600 and `nconmax` 150 instead of 200 and 100: the mesh collision geoms need up to 418 constraint rows per env in training (`tests/test_sprout.py` checks 60 steps of random actions for overflow).
+- `njmax` 1500 and `nconmax` 300 instead of 200 and 100: the mesh collision geoms need up to 418 constraint rows per env at 16 envs and 668 at 4096 envs (`spr1` overflowed at `njmax` 600 and stopped on NaN observations at iteration 6). `tests/test_sprout.py` checks 60 steps of random actions for overflow.
 - Total mass 25.0 kg in the MJCF (the technical report gives 22.7 kg).
 
 **Shared parts** (`sprout_env_cfg::base_env_cfg`). 0.005 s timestep, decimation 4 (50 Hz), 20 s episodes, flat plane. Action: joint position targets of all 27 joints around the default pose, scale 0.25, `clip_actions` 10 (rule S9). Terminations: `time_out`, `base_contact` (pelvis, hip, or femur touches the floor). Events: reset to the default pose at a random position (±0.5 m) and yaw, push ±0.5 m/s every 10-15 s.
