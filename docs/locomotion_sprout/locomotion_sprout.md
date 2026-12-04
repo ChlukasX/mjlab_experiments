@@ -1,9 +1,9 @@
 # locomotion_sprout: the Fauna Sprout humanoid in mjlab, standing and velocity-tracked walking
 
-Status: planned (Dec 3 2026). Smoke tests passed; no training run yet.
-Code: branch `feat/sprout-robot`, uncommitted. Files: `src/mjlab_sprout/` (robot, tasks, naming), `tests/test_sprout.py`, tooling for two robot packages (`src/mjlab_piplus/naming.py`, `src/mjlab_piplus/cli.py`, `scripts/check_tasks.py`).
+Status: parked (Dec 4 2026). `spr2` walks; stopped at iteration 6333 as a test of the port (decision of the user).
+Code: commits `6743b0e` to `45ce10d` (merged into `main` in `e2b1ee9` and `2d2caa2`). Files: `src/mjlab_sprout/` (robot, tasks, naming), `tests/test_sprout.py`, tooling for two robot packages (`src/mjlab_piplus/naming.py`, `src/mjlab_piplus/cli.py`, `scripts/check_tasks.py`).
 Tasks: `Mjlab-Sprout-Stand-Upright`, `Mjlab-Sprout-Locomotion-Velocity`.
-Log: none yet. Run ID prefix: `spr`.
+Log: [locomotion_sprout_log.md](locomotion_sprout_log.md). Run ID prefix: `spr`.
 
 ## Why
 
@@ -68,4 +68,17 @@ PPO: actor and critic 512-256-128 elu, 24 steps per env, adaptive KL schedule.
 - Critic inputs: the delayed actor values, `default_joint_pos`, `mass`, height scans.
 - The bus current limit model.
 
-Launch command of the first run (planned): `bash scripts/train.sh Mjlab-Sprout-Locomotion-Velocity --name spr1`.
+## Result
+
+`spr1` stopped at iteration 6 on NaN actor observations after a constraint overflow (`njmax` 600, one env needed 668 at 4096 envs); fix `njmax` 1500, `nconmax` 300. `spr2` (stopped at iteration 6333) walks: episode length 991 of 1000 steps, `track_lin_vel_xy_exp` 1.82 of 2.0, `track_ang_vel_z_exp` 1.28 of 1.5, xy velocity error 0.27 m/s, no falls at the end. `feet_air_time` stays small (0.013): the gait can be a shuffle (not checked in the viewer). Details: [locomotion_sprout_log.md](locomotion_sprout_log.md).
+
+## Next steps
+
+- Check the `spr2` gait in the viewer (`model_6300`).
+- If the gait shuffles: port the items of the list "Not ported" in this order: foot clearance, the command curriculum, the uneven terrain.
+
+## Re-run
+
+    bash scripts/train.sh Mjlab-Sprout-Locomotion-Velocity --name spr2
+
+Run ID: `spr2` (wandb `z0jvltj8`). Commit: `7118863`. Since commit `45ce10d` the visual meshes are dark gray (no change to the physics).

@@ -1,9 +1,9 @@
 # locomotion_amp: Pi Plus walking with an AMP style reward from human motion clips
 
-Status: planned (Dec 3 2026). Smoke tests passed; no training run yet.
-Code: branch `feat/locomotion-amp`, uncommitted. Files: `src/mjlab_amp/` (AMP algorithm, robot-agnostic), `tasks/locomotion_amp/piplus_locomotion_amp_env_cfg.py`, `scripts/make_amp_motions.py`, `tests/test_locomotion_amp.py`, `tests/test_imports.py::test_amp_package_is_robot_agnostic`.
+Status: active (Dec 4 2026). `amp1` stopped at iteration 6100: the default pose of the task does not match the clips, so the style reward had no effect. Next: the variant with the pose of the clips (planned).
+Code: commit `d6dc797` (merged into `main` in `74a3181`). Files: `src/mjlab_amp/` (AMP algorithm, robot-agnostic), `tasks/locomotion_amp/piplus_locomotion_amp_env_cfg.py`, `scripts/make_amp_motions.py`, `tests/test_locomotion_amp.py`, `tests/test_imports.py::test_amp_package_is_robot_agnostic`.
 Tasks: `Mjlab-Piplus-Locomotion-Amp`.
-Log: none yet. Run ID prefix: `amp`.
+Log: [locomotion_amp_log.md](locomotion_amp_log.md). Run ID prefix: `amp`.
 
 ## Why
 
@@ -41,4 +41,18 @@ The discriminator input is 10 frames of this group (460 values). The order of th
 
 **Known limit:** the actor reads `base_lin_vel` (inherited from `Locomotion-Arms`). The robot has no such sensor (rule S8). The task is a simulation comparison, not a deploy candidate.
 
-Launch command of the first run (planned): `bash scripts/train.sh Mjlab-Piplus-Locomotion-Amp --name amp1`, after `uv run python scripts/make_amp_motions.py`.
+## Result
+
+`amp1` (stopped at iteration 6100) walks: episode length 995-1000 of 1000 steps, `track_lin_vel` 1.50 of 2.0. The style reward had no effect: from iteration 300 the discriminator separates the policy from the clips with an accuracy of about 1.0, and the style reward is 0.03-0.3 % of the task reward. Cause: the default pose of `Locomotion-Arms` has all arm joints at 0 (arms out to the side, elbow at shoulder height). In the clips the arms hang down (shoulder pitch and roll differ by 1.6 and 0.8 rad). The `posture` reward keeps the policy at the default pose. Details and the feature probe: [locomotion_amp_log.md](locomotion_amp_log.md).
+
+## Next steps
+
+- New variant `Mjlab-Piplus-Locomotion-Amp-Pose` (planned, not approved): the default pose of pi_mjlab (`HOME_KEYFRAME` of `pi_mjlab/robots/piplus/piplus_constants.py`: r shoulder pitch −1.6361, roll −1.0965, upper arm −0.4169, elbow −1.0214, hip pitch 0.4815, hip roll −0.1121, thigh −0.1040, calf 0.7871, ankle pitch 0.2166, ankle roll 0.1468; mirrored for the left side) as start pose and action offset. Before the run, repeat the feature probe on a short run: the gaps must be small and the discriminator must not win at once.
+- When the style reward acts: remove the gait terms (`posture`, `feet_air_time`) one by one.
+
+## Re-run
+
+    uv run python scripts/make_amp_motions.py
+    bash scripts/train.sh Mjlab-Piplus-Locomotion-Amp --name amp1
+
+Run ID: `amp1` (wandb `07zczlul`). Commit: `e2b1ee9`.
