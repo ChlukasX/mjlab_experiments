@@ -33,10 +33,10 @@ def hinge_names(model: mujoco.MjModel) -> list[str]:
 
 
 def test_model_size_and_cleanup() -> None:
-    """27 hinge joints, about 25 kg, no XML motors, both vendored textures loaded."""
+    """27 hinge joints, about 25 kg, no XML motors, no textures (visual meshes dark gray)."""
     model = get_sprout_spec().compile()
     assert len(hinge_names(model)) == 27
-    assert model.nu == 0 and model.ntex == 2
+    assert model.nu == 0 and model.ntex == 0
     assert 20.0 < model.body_mass.sum() < 30.0
 
 

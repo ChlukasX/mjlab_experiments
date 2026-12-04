@@ -11,11 +11,11 @@ Fauna Robotics published fauna-lab (Dec 2 2026): the RL environment of the Sprou
 
 ## Design
 
-**Package `mjlab_sprout`** (`src/mjlab_sprout/`, own `mjlab.tasks` entry point). It does not import `mjlab_piplus` (`tests/test_imports.py::test_sprout_package_is_decoupled`). Source: fauna-lab commit `2b22b3c7a5f67bb9c74bec8d7ddc3f6b5e8bd551`. The MJCF, meshes, and textures are CC BY 4.0 (`src/mjlab_sprout/robot/sprout/LICENSE`); the code is Apache-2.0.
+**Package `mjlab_sprout`** (`src/mjlab_sprout/`, own `mjlab.tasks` entry point). It does not import `mjlab_piplus` (`tests/test_imports.py::test_sprout_package_is_decoupled`). Source: fauna-lab commit `2b22b3c7a5f67bb9c74bec8d7ddc3f6b5e8bd551`. The MJCF and meshes are CC BY 4.0 (`src/mjlab_sprout/robot/sprout/LICENSE`); the code is Apache-2.0.
 
 **Robot** (`sprout_constants::get_sprout_robot_cfg`).
 
-- MJCF `robot.xml`, meshes, and textures (2 PNG files, 2.4 MB) unchanged. `sprout_constants::get_sprout_spec` removes the 27 XML torque motors.
+- MJCF `robot.xml` and meshes unchanged. The textures are not vendored. `sprout_constants::get_sprout_spec` removes the texture references, paints the visual meshes dark gray (the Pi Plus color), and removes the 27 XML torque motors.
 - Actuators (`sprout_constants::sprout_actuators`): mjlab `DcMotorActuatorCfg` per motor size, kp 32.5, kd 1.0 for all joints, command delay 1-2 physics steps drawn once per episode (1 step in play, as in fauna-lab). Values of fauna-lab `robots.py` and `sprout-motor-params`:
 
 | Motor | Joints | Effort limit (N m) | Stall torque (N m) | No-load speed (rad/s) | Armature (kg m²) |
