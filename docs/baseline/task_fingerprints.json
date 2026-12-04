@@ -352,13 +352,13 @@
    "rl": "40eb925053e6d63d6ba0afdbed9110707d0d2a5e8062b58316fff24c8f85c874"
   },
   "Mjlab-Sprout-Locomotion-Velocity": {
-   "env": "2418fd9b7a8dc03a8341d151059e3b6826bc091007107f626762f1c7fe019fc6",
-   "play": "31dd1f74929903c8fc361d0ff2d3e8062f064d39093944b34fed1784274b3789",
+   "env": "5a1f818fa0c9fe9b27cee819e21f5ca0dadd8b88f744af1caf57a3b805113259",
+   "play": "8e67052ecb1ae6206c79f8b28ecf71da7785faa7edd7e7fead87102d8e954c81",
    "rl": "508b63ab19bf47a79d78fe8ab182f9d3d61defb93b72b5f514b510e5c046e515"
   },
   "Mjlab-Sprout-Stand-Upright": {
-   "env": "47cd15c8e28572dcc349c1ff1c0738cc6a392acc0d9737ba41884ae3a56286ea",
-   "play": "bfb5512d319fafc6f5eeadf5bf897a043e70099be270c8c99c17728a1fc0c0b9",
+   "env": "b9d627212e5c1d6f3568de9e8a2e9b6ceb8802a417a31dced94900e5b5cb6e75",
+   "play": "18f5acf8892f34b3c83a71f29c42b81107bff396bb5c18ce13bc8bbafabfb208",
    "rl": "bf8e1d0465a9f024dd7318cd995996974458730065da9bf6ca9b8d73ff253e23"
   }
  },

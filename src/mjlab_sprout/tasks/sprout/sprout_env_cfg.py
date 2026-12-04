@@ -38,10 +38,11 @@ SIM_TIMESTEP = 0.005  # fauna-lab BASE_SIM_DT
 DECIMATION = 4  # 50 Hz control, fauna-lab BASE_DECIMATION
 EPISODE_LENGTH_S = 20.0
 PLAY_EPISODE_LENGTH_S = 1e9
-# Not the repository defaults (200, 100): the mesh collision geoms of all links need up to
-# 418 constraint rows per env in a 16-env training run (nefc overflow at 200).
-NJMAX = 600
-NCONMAX = 150
+# Not the repository defaults (200, 100): the mesh collision geoms of all links need many
+# constraint rows. Seen: 418 per env at 16 envs, 668 at 4096 envs (spr1 overflowed at 600 and
+# stopped on NaN observations). About 2x margin on the largest value.
+NJMAX = 1500
+NCONMAX = 300
 
 ACTION_SCALE = 0.25
 RAW_ACTION_CLIP = 10.0  # rule S9; 10 x 0.25 = 2.5 rad around the default pose
