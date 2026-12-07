@@ -1,7 +1,7 @@
 # mount_hcm_safe: a mount inside the fall rule of the robot, robust to latency and damping
 
-Status: active (Dec 1 2026). Cold start `hs1-cold` running.
-Code: branch `feat/mount-load-latch`, uncommitted. Files: `tasks/ball_mount_min/piplus_mount_cfg.py` (flags `hcm_fall`, `wide_dynamics`; `piplus_mount_cfg::hcm_falling`, `piplus_mount_cfg::hcm_fall_termination`, `piplus_mount_cfg::hcm_scale_curriculum`, `piplus_mount_cfg::lag_range`), `tasks/ball_mount_min/__init__.py` (`REBASE_VARIANTS`), `scripts/eval_policy.py` (`--leg-dynamics`, `--physics`, `--flat-motor`, `--latency-steps`, fall peaks and flight in `--load-probe`), `tests/test_mount_rebase.py`.
+Status: active (Dec 7 2026). The cold starts with history 15 did not mount (`hs1b` to `hs6`). Warm start from `hs7` (history 5): `hs9b` holds the HCM rule at the trained contact; `hs9c` (contact curriculum) running.
+Code: branch `feat/mount-load-latch`, uncommitted. Files: `tasks/ball_mount_min/piplus_mount_cfg.py` (flags `hcm_fall`, `wide_dynamics`; `piplus_mount_cfg::hcm_falling`, `piplus_mount_cfg::hcm_fall_termination`, `piplus_mount_cfg::hcm_scale_curriculum`, `piplus_mount_cfg::lag_range`), `tasks/ball_mount_min/__init__.py` (`REBASE_VARIANTS`), `scripts/eval_policy.py` (`--leg-dynamics`, `--physics`, `--flat-motor`, `--latency-steps`, `--contact-level`, fall peaks and flight in `--load-probe`), `scripts/make_padded_init.py` (`--critic-norm`, `--reset-optimizer`), `tests/test_mount_rebase.py`.
 Tasks: `Mjlab-Piplus-Mount-Rebase-HcmSafe`.
 Log: [mount_hcm_safe_log.md](mount_hcm_safe_log.md). Run ID prefix: `hs`.
 
