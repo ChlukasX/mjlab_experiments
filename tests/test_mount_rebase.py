@@ -295,6 +295,38 @@ def test_padded_actor_append_keeps_the_actions(tmp_path: Path) -> None:
     assert torch.allclose(na["obs_normalizer._std"][0, a_old:], torch.tensor([6.0, 4, 8] * 2))
 
 
+def test_padded_critic_norm_and_optimizer_reset(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    import torch
+
+    g = torch.Generator().manual_seed(0)
+    rows, c_old = 8, 5
+    critic = {
+        "obs_normalizer._mean": torch.randn(1, c_old, generator=g),
+        "obs_normalizer._var": torch.ones(1, c_old),
+        "obs_normalizer._std": torch.ones(1, c_old),
+        "mlp.0.weight": torch.randn(rows, c_old, generator=g),
+    }
+    opt = {"state": {0: {"exp_avg": torch.randn(rows, c_old, generator=g)}}, "param_groups": []}
+    src, dst = tmp_path / "src.pt", tmp_path / "dst.pt"
+    ck = {"actor_state_dict": {}, "critic_state_dict": critic, "optimizer_state_dict": opt}
+    torch.save(ck, src)
+    script = Path(__file__).parents[1] / "scripts" / "make_padded_init.py"
+    args = [str(src), str(dst), "7", "--critic-norm", "6000,0.7", "2000,0.2", "--reset-optimizer"]
+    subprocess.run([sys.executable, str(script), *args], check=True)
+    out = torch.load(dst, weights_only=False)
+    nc = out["critic_state_dict"]
+    assert torch.equal(nc["mlp.0.weight"][:, :c_old], critic["mlp.0.weight"])
+    assert not nc["mlp.0.weight"][:, c_old:].any()
+    assert torch.equal(nc["obs_normalizer._mean"][0, :c_old], critic["obs_normalizer._mean"][0])
+    assert torch.allclose(nc["obs_normalizer._mean"][0, c_old:], torch.tensor([6000, 0.7]))
+    assert torch.allclose(nc["obs_normalizer._std"][0, c_old:], torch.tensor([2000, 0.2]))
+    assert torch.allclose(nc["obs_normalizer._var"][0, c_old:], torch.tensor([2000**2, 0.04]))
+    assert out["optimizer_state_dict"]["state"] == {}
+
+
 LOAD_LATCH = "Mjlab-Piplus-Mount-Rebase-LoadLatch"
 
 
