@@ -243,4 +243,4 @@ Reading: at the trained contact the policy meets the HCM rule, latency 0-25 ms, 
 bash scripts/train.sh Mjlab-Piplus-Mount-Rebase-HcmSafe --name hs9c --num-envs 4096 --env.scene.env-spacing 1.0 --agent.resume True --agent.load-run 2026-12-05_15-07-09_hs9b --agent.load-checkpoint model_59999.pt --env.curriculum.contact.params.advance-share 0.4 --env.curriculum.contact.params.down-factor 0.6 --env.curriculum.contact.params.hold-iters 500 --agent.max-iterations 15000 --agent.seed 42
 ```
 
-**Outcome:** running.
+**Outcome:** stopped Dec 8 2026 at iteration 69100 (`model_69100`), decision of the user. The contact level went from 0 to 9 by iteration 62000, while the stage curriculum restarted from stage 0: the stance share of the early stages opened the contact gate. After that the policy degraded at each new stage. At iteration 69099: stage 7, contact level 9, stance share 0.39, `single_leg_stance` 1.1 per episode, `hcm_fall` 22 and `base_too_low` 14 per log interval, mean reward 30, mean episode length 123 (`hs9b` at its end: about 400 and 600). The experiment ends here (decision of the user, Dec 8 2026).
