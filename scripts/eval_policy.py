@@ -273,10 +273,27 @@ parser.add_argument(
     help="--load-probe: torque error of the static estimate, as a motor torque reading has it: "
     "per motor and episode a scale 1 +- SCALE (uniform), per step a noise +- NOISE Nm (uniform)",
 )
+parser.add_argument(
+    "--contact-level",
+    type=int,
+    default=None,
+    metavar="LEVEL",
+    help="-ContactCurr and later: the contacts of the training curriculum `contact_levels`, held at "
+    "LEVEL in every env (0: foot-ball friction 1.0, ball-floor damping 141 and friction 1.0), "
+    "instead of the simulation contact of the play config; the rest stays the play config",
+)
 args = parser.parse_args()
 
 dev = "cuda:0"
 cfg = load_env_cfg(args.task, play=True)
+if args.contact_level is not None:
+    train_cfg = load_env_cfg(args.task, play=False)
+    assert "ball_floor_fields" in train_cfg.events, "--contact-level needs a -ContactCurr task"
+    cfg.curriculum["contact"] = train_cfg.curriculum["contact"]
+    cfg.curriculum["contact"].params.update(
+        start_level=args.contact_level, mix=0.0, advance_share=1.1, down_factor=0.0
+    )  # held: the running stance share never reaches 1.1
+    cfg.events["ball_floor_fields"] = train_cfg.events["ball_floor_fields"]
 cfg.scene.num_envs = args.num_envs
 cfg.seed = args.seed
 cfg.episode_length_s = 20.0  # one finite episode per env
